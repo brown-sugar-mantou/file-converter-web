@@ -228,9 +228,10 @@
 
             <button 
               @click="triggerFileInput"
-              class="cartoon-btn px-10 py-4 rounded-2xl bg-[#48DBFB] text-[#2C3E50] border-[3px] border-[#2C3E50] shadow-[5px_5px_0px_#2C3E50] font-black text-lg transition-all cursor-pointer"
+              :disabled="isReadingFiles"
+              class="cartoon-btn px-10 py-4 rounded-2xl bg-[#48DBFB] text-[#2C3E50] border-[3px] border-[#2C3E50] shadow-[5px_5px_0px_#2C3E50] font-black text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              {{ activeToolMeta.buttonText }}
+              {{ isReadingFiles ? '正在讀取檔案... ⏳' : activeToolMeta.buttonText }}
             </button>
 
             <p class="text-xs font-bold text-gray-400">或直接把檔案拖放到這裡 ✨</p>
@@ -768,8 +769,8 @@
 
             <p v-if="isLocalTool" class="text-[11px] font-bold text-[#0F766E] leading-relaxed">{{ LOCAL_TOOL_NOTE }}</p>
 
-            <button @click="executeTool" :disabled="isProcessing" class="cartoon-btn w-full py-4 rounded-2xl bg-[#FF6B6B] text-white border-[3px] border-[#2C3E50] shadow-[4px_4px_0px_#2C3E50] font-black text-lg transition-all flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
-              <span>{{ isProcessing ? '饅頭加熱中... ♨️' : activeToolMeta.actionText }}</span>
+            <button @click="executeTool" :disabled="isProcessing || isReadingFiles" class="cartoon-btn w-full py-4 rounded-2xl bg-[#FF6B6B] text-white border-[3px] border-[#2C3E50] shadow-[4px_4px_0px_#2C3E50] font-black text-lg transition-all flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
+              <span>{{ isProcessing ? '饅頭加熱中... ♨️' : isReadingFiles ? '正在讀取檔案... ⏳' : activeToolMeta.actionText }}</span>
             </button>
 
             <div v-if="isProcessing" class="space-y-2">
@@ -1245,11 +1246,16 @@ const maxBytes = computed(() => isImageBatchTool.value ? MAX_IMAGE_BYTES : MAX_U
 
 const getExt = (name) => name.split('.').pop().toLowerCase();
 
+// 還在讀取的批次數；歸零之前不能執行，否則還沒讀完的檔案會漏掉
+const readingBatches = ref(0);
+const isReadingFiles = computed(() => readingBatches.value > 0);
+// 清空或切換工具時遞增，讓還在讀取的舊批次自行作廢
+let fileSession = 0;
+
 const appendFiles = async (fileList) => {
   let incoming = Array.from(fileList || []);
   if (incoming.length === 0) return;
 
-  const toolId = currentToolId.value;
   const allowed = activeToolMeta.value.accept.split(',').map(ext => ext.slice(1));
   const rejected = incoming.filter(f => !allowed.includes(getExt(f.name)));
   if (rejected.length > 0) {
@@ -1274,63 +1280,84 @@ const appendFiles = async (fileList) => {
     return;
   }
 
-  for (const f of incoming) {
+  const items = incoming.map((f) => {
     const ext = getExt(f.name);
-    const item = {
+    const previewable = f.type.startsWith('image/') && ext !== 'heic' && ext !== 'heif';
+    return {
       id: Math.random().toString(36).substring(2, 9),
       name: f.name,
       size: f.size,
-      ext: ext,
+      ext,
       rawFile: f,
       pages: null,
-      thumbnail: null
+      thumbnail: previewable ? URL.createObjectURL(f) : null
     };
+  });
 
-    if (f.type.startsWith('image/') && ext !== 'heic' && ext !== 'heif') {
-      item.thumbnail = URL.createObjectURL(f);
-    }
-
-    if (ext === 'pdf') {
-      let pdfDoc = null;
-      try {
-        pdfDoc = await openPdf(f);
-        item.pages = pdfDoc.numPages;
-        if (!isSingleFileTool.value) {
-          item.thumbnail = await renderPageThumbnail(pdfDoc, 1, 160);
-          pdfDoc.destroy();
-        }
-      } catch (err) {
-        console.error('PDF 解析失敗:', err);
-        if (err?.name === 'PasswordException' && toolId !== 'security_pdf') {
-          showToast(`「${f.name}」有密碼保護，請先用「PDF 加密 / 解鎖」解除密碼`);
-          continue;
-        }
-        if (isSingleFileTool.value) {
-          showToast(`「${f.name}」無法讀取，檔案可能已損毀`);
-          continue;
-        }
-      }
-      // 解析期間使用者已切換到別的工具
-      if (toolId !== currentToolId.value) return;
-
-      if (isSingleFileTool.value) {
-        files.value = [item];
-        const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => ({ pageNum: i + 1, thumbnail: null }));
-        if (toolId === 'split_pdf') {
-          splitPages.value = pages;
-          selectedPages.value = new Set([1]);
-          splitParams.value.rangesStr = '1';
-          renderAllThumbnails(pdfDoc, splitPages);
-        } else {
-          organizePages.value = pages.map(p => ({ ...p, uid: `p_${p.pageNum}_${Date.now()}`, rotate: 0 }));
-          initialOrganizeCount.value = pdfDoc.numPages;
-          renderAllThumbnails(pdfDoc, organizePages);
-        }
-        return;
+  const session = fileSession;
+  readingBatches.value++;
+  try {
+    if (isSingleFileTool.value) {
+      await openSinglePdf(items[0], session);
+    } else {
+      // 先全部列出來，再逐一補上頁數與縮圖
+      files.value.push(...items);
+      for (const item of items) {
+        if (item.ext === 'pdf') await readPdfDetails(item.id, session);
+        if (session !== fileSession) return;
       }
     }
+  } finally {
+    if (session === fileSession) readingBatches.value--;
+  }
+};
 
-    files.value.push(item);
+const isPasswordError = (err) => err?.name === 'PasswordException';
+const passwordHint = (name) => `「${name}」有密碼保護，請先用「PDF 加密 / 解鎖」解除密碼`;
+
+/** 補上清單中某個 PDF 的頁數與縮圖；需要密碼的檔案會從清單移除 */
+const readPdfDetails = async (id, session) => {
+  const find = () => files.value.find(item => item.id === id);
+  const { rawFile, name } = find() ?? {};
+  if (!rawFile) return; // 讀取期間已被使用者移除
+  try {
+    const pdfDoc = await openPdf(rawFile);
+    const thumbnail = await renderPageThumbnail(pdfDoc, 1, 160);
+    const item = session === fileSession && find();
+    if (item) Object.assign(item, { pages: pdfDoc.numPages, thumbnail });
+    pdfDoc.destroy();
+  } catch (err) {
+    console.error('PDF 解析失敗:', err);
+    if (session !== fileSession || !isPasswordError(err) || currentToolId.value === 'security_pdf') return;
+    files.value = files.value.filter(item => item.id !== id);
+    showToast(passwordHint(name));
+  }
+};
+
+/** 拆分與旋轉刪頁：開啟一份 PDF 並列出所有頁面 */
+const openSinglePdf = async (item, session) => {
+  let pdfDoc;
+  try {
+    pdfDoc = await openPdf(item.rawFile);
+  } catch (err) {
+    console.error('PDF 解析失敗:', err);
+    if (session !== fileSession) return;
+    showToast(isPasswordError(err) ? passwordHint(item.name) : `「${item.name}」無法讀取，檔案可能已損毀`);
+    return;
+  }
+  if (session !== fileSession) return;
+
+  files.value = [{ ...item, pages: pdfDoc.numPages }];
+  const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => ({ pageNum: i + 1, thumbnail: null }));
+  if (currentToolId.value === 'split_pdf') {
+    splitPages.value = pages;
+    selectedPages.value = new Set([1]);
+    splitParams.value.rangesStr = '1';
+    renderAllThumbnails(pdfDoc, splitPages);
+  } else {
+    organizePages.value = pages.map(p => ({ ...p, uid: `p_${p.pageNum}_${Date.now()}`, rotate: 0 }));
+    initialOrganizeCount.value = pdfDoc.numPages;
+    renderAllThumbnails(pdfDoc, organizePages);
   }
 };
 
@@ -1546,6 +1573,8 @@ const setDownload = (url, filename) => {
 
 const clearWorkspace = () => {
   setDownload('', '');
+  fileSession++;
+  readingBatches.value = 0;
   renderSession++;
   isRenderingPages.value = false;
   files.value.forEach(releaseThumbnail);
