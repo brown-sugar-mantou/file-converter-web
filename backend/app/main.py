@@ -30,6 +30,7 @@ from app.utils.security import sanitize_filename, unique_filename, clean_expired
 from app.services.pdf_engine import (
     ensure_readable_pdf, get_pdf_page_count, merge_pdfs, split_pdf, safe_pdf_to_jpg, safe_jpg_to_pdf
 )
+from app.services.isolated import run_isolated
 from app.services.pdf_compress import compress_pdf
 from app.services.office_engine import pdf_to_word_converter, word_to_pdf_libreoffice
 
@@ -439,7 +440,7 @@ async def execute_conversion(
 
         elif mode == "pdf_to_jpg":
             for f in saved_files:
-                output_files.extend(safe_pdf_to_jpg(f, output_dir))
+                output_files.extend(run_isolated(safe_pdf_to_jpg, f, output_dir))
 
         elif mode == "jpg_to_pdf":
             out_pdf = os.path.join(output_dir, "圖片合併.pdf")

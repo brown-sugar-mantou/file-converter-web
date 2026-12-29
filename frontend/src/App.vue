@@ -1754,6 +1754,8 @@ const retryAsPictures = async () => {
   compressPdfParams.value.keepText = false;
   currentStep.value = 'workspace';
   await executeTool();
+  // 沒成功就回到原本的結果，保留文字的版本仍可下載
+  if (currentStep.value === 'workspace') currentStep.value = 'success';
   // 只影響這一次，下一批檔案仍預設保留文字
   compressPdfParams.value.keepText = true;
 };

@@ -3,6 +3,7 @@ import gc
 import time
 import pymupdf as fitz
 from app.errors import ConversionError
+from app.services.isolated import report_progress
 
 def finish_page():
     """
@@ -11,6 +12,7 @@ def finish_page():
     """
     fitz.TOOLS.store_shrink(100)
     time.sleep(0.02)
+    report_progress()
 
 def ensure_readable_pdf(pdf_path: str):
     """轉檔前先確認 PDF 可以開啟，否則說明是哪一個檔案有問題"""

@@ -7,6 +7,7 @@ import shutil
 import pymupdf
 from PIL import Image
 
+from app.services.isolated import run_isolated
 from app.services.pdf_engine import finish_page
 
 logger = logging.getLogger("uvicorn.error")
@@ -46,13 +47,13 @@ def compress_pdf(
 
     original_bytes = os.path.getsize(input_path)
     target_bytes = max(0.1, float(target_mb)) * 1024 * 1024
-    write_attempt = _shrink_images if keep_text else _render_pages_as_pictures
 
     for dpi, quality in attempts:
         # 圖片累計超過目標就不必做完，直接換下一級；最後一級一定要做完才有成品
         is_last = (dpi, quality) == attempts[-1]
         budget = math.inf if is_last else min(target_bytes, original_bytes)
-        finished = write_attempt(input_path, output_path, dpi, quality, keep_color, budget)
+        attempt = (input_path, output_path, dpi, quality, keep_color, budget)
+        finished = _shrink_images(*attempt) if keep_text else run_isolated(_render_pages_as_pictures, *attempt)
         if finished and os.path.getsize(output_path) <= min(target_bytes, original_bytes):
             break
 
@@ -74,23 +75,42 @@ def _save(doc, output_path: str):
 def _shrink_images(input_path: str, output_path: str, dpi: int, quality: int, keep_color: bool, budget: float) -> bool:
     """回傳是否完成；圖片總量超過 budget 時提前放棄並回傳 False"""
     with pymupdf.open(input_path) as doc:
-        if not keep_color:
-            for page in doc:
-                page.recolor(1)
-                finish_page()
-
+        finished_images = set()
         for image, printed_size in _images_with_printed_size(doc):
+            xref = image[0]
             try:
-                _shrink_image(doc, image, printed_size, dpi, quality)
+                if _shrink_image(doc, image, printed_size, dpi, quality, keep_color):
+                    finished_images.add(xref)
             except Exception:
                 # 單張圖片無法解讀時維持原樣，不影響整份文件
-                logger.warning("略過無法重壓的圖片 xref=%s", image[0], exc_info=True)
+                logger.warning("略過無法重壓的圖片 xref=%s", xref, exc_info=True)
             finish_page()
-            budget -= len(doc.xref_stream_raw(image[0]))
+            budget -= len(doc.xref_stream_raw(xref))
             if budget < 0:
                 return False
+
+        if not keep_color:
+            for page in doc:
+                _turn_page_gray(doc, page, finished_images)
+                finish_page()
         _save(doc, output_path)
         return True
+
+
+def _turn_page_gray(doc, page, finished_images: set):
+    """
+    把文字、線條與尚未處理的圖片轉成灰階。
+    recolor 會連圖片一起重新編碼成未壓縮的大圖，所以之後要把已經縮好的灰階圖放回去。
+    必須在縮小圖片之後才呼叫，否則所有原尺寸圖片會同時留在記憶體裡
+    """
+    before = page.get_images(full=True)
+    page.recolor(1)
+    after = page.get_images(full=True)
+    if [image[2:4] for image in before] != [image[2:4] for image in after]:
+        return  # 對不回原本的圖片時就採用 recolor 的結果，只是檔案稍大
+    for old, new in zip(before, after):
+        if old[0] in finished_images and old[0] != new[0]:
+            doc.xref_copy(old[0], new[0])
 
 
 def _images_with_printed_size(doc) -> list:
@@ -118,13 +138,14 @@ def _larger(a, b):
     return b if a is None else (max(a[0], b[0]), max(a[1], b[1]))
 
 
-def _shrink_image(doc, image, printed_size, dpi: int, quality: int):
+def _shrink_image(doc, image, printed_size, dpi: int, quality: int, keep_color: bool) -> bool:
+    """重壓單張圖片。回傳 False 代表這種圖片不適合處理，維持原樣"""
     xref, smask, width, height, bits, colorspace, _, _, encoding = image[:9]
     has_color_key = doc.xref_get_key(xref, "Mask")[0] == "array"
     has_matte = smask and doc.xref_get_key(smask, "Matte")[0] != "null"
     # 黑白圖轉 JPEG 會變大變糊；另外兩種的透明效果依賴原始像素值，改動後會破圖
     if bits == 1 or has_color_key or has_matte:
-        return
+        return False
 
     scale = min(1.0, max(printed_size[0] * dpi / width, printed_size[1] * dpi / height))
     target = (max(1, round(width * scale)), max(1, round(height * scale)))
@@ -132,11 +153,14 @@ def _shrink_image(doc, image, printed_size, dpi: int, quality: int):
     picture, new_colorspace = _decode_image(doc, xref, colorspace, encoding, target)
     if picture.size != target:
         picture = picture.resize(target, Image.Resampling.LANCZOS)
+    turned_gray = not keep_color and picture.mode != "L"
+    if turned_gray:
+        picture, new_colorspace = picture.convert("L"), "/DeviceGray"
     buf = io.BytesIO()
     picture.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
 
-    if buf.tell() >= len(doc.xref_stream_raw(xref)):
-        return
+    if buf.tell() >= len(doc.xref_stream_raw(xref)) and not turned_gray:
+        return True
     doc.update_stream(xref, buf.getvalue(), compress=False)
     entries = {
         "Filter": "/DCTDecode",
@@ -150,6 +174,7 @@ def _shrink_image(doc, image, printed_size, dpi: int, quality: int):
         entries["ColorSpace"] = new_colorspace
     for key, value in entries.items():
         doc.xref_set_key(xref, key, value)
+    return True
 
 
 def _decode_image(doc, xref: int, colorspace: str, encoding: str, target):

@@ -1,10 +1,14 @@
 """PDF 壓縮：保留可選取的文字，只重壓圖片。"""
 import io
+import os
 
 import pymupdf
 import pytest
 from conftest import convert, fetch_result
 from PIL import Image, ImageChops, ImageDraw, ImageStat
+
+from app.services.isolated import run_isolated
+from app.services.pdf_compress import compress_pdf
 
 TEXT = "Searchable text 1234"
 PHOTO_RECT = pymupdf.Rect(72, 200, 360, 416)  # 4 x 3 吋
@@ -157,3 +161,45 @@ def test_one_unreadable_image_does_not_fail_the_whole_file(client, report):
     doc.xref_set_key(broken, "Filter", "/DCTDecode")
     result, _, _ = compress(client, doc.tobytes(), compress_preset="medium")
     assert result[0].search_for(TEXT)
+
+
+def _peak_memory_mb(*args, **kwargs):
+    compress_pdf(*args, **kwargs)
+    with open("/proc/self/status") as status:
+        return next(int(line.split()[1]) // 1024 for line in status if line.startswith("VmHWM"))
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="只有 Linux 能這樣量記憶體")
+def test_grayscale_needs_no_more_memory_than_color(tmp_path):
+    doc = pymupdf.open()
+    for i in range(16):
+        noise = Image.effect_noise((3000 + i, 2250), 80).convert("RGB")
+        doc.new_page().insert_image(PHOTO_RECT, stream=encode(noise, "JPEG", quality=50))
+    source, output = str(tmp_path / "a.pdf"), str(tmp_path / "out.pdf")
+    doc.save(source)
+    color, gray = [run_isolated(_peak_memory_mb, source, output, preset="medium", keep_color=keep_color)
+                   for keep_color in (True, False)]
+    assert gray - color < 30
+
+
+def test_grayscale_keeps_the_same_image_sizes_as_color(client):
+    """同一張圖在不同頁大小不同、一頁有多張圖時，都要依各自最大的顯示尺寸縮放"""
+    doc = pymupdf.open()
+    shared = encode(make_photo((1600, 1200)), "JPEG", quality=95)
+    first = doc.new_page()
+    xref = first.insert_image(pymupdf.Rect(20, 20, 92, 74), stream=shared)
+    first.insert_image(pymupdf.Rect(100, 100, 460, 370), stream=encode(make_photo((1601, 1200)), "JPEG", quality=95))
+    second = doc.new_page()
+    second.insert_image(pymupdf.Rect(20, 20, 380, 290), xref=xref)
+    second.insert_image(pymupdf.Rect(20, 300, 164, 408), stream=encode(make_photo((1602, 1200)), "PNG"))
+    # 第三頁的圖包在表單物件 (Form XObject) 裡，很多排版軟體會這樣輸出
+    doc.new_page().show_pdf_page(pymupdf.Rect(0, 0, 595, 842), pymupdf.open("pdf", make_report(shared, pages=1)), 0)
+    pdf = doc.tobytes()
+
+    def image_sizes(**options):
+        result, _, _ = compress(client, pdf, compress_preset="custom", dpi=72, quality=60, **options)
+        return [sorted((i[2], i[3]) for i in page.get_images(full=True)) for page in result]
+
+    colored = image_sizes()
+    assert colored[1] == [(144, 108), (360, 270)]
+    assert image_sizes(keep_color="false") == colored
