@@ -18,7 +18,7 @@
 
     <!-- ================= 1. 卡通風格頂部導航列 ================= -->
     <header class="bg-white/95 backdrop-blur-sm border-b-[3px] border-[#2C3E50] sticky top-0 z-50">
-      <div class="max-w-[1440px] mx-auto px-4 sm:px-8 h-18 sm:h-20 flex items-center justify-between gap-4">
+      <div class="max-w-[1440px] mx-auto px-4 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
         
         <div class="flex items-center space-x-6 lg:space-x-8">
           <div @click="goToHome" class="flex items-center space-x-2.5 cursor-pointer select-none group">
@@ -102,7 +102,11 @@
           <div 
             v-for="tool in filteredTools" 
             :key="tool.id"
+            role="button"
+            tabindex="0"
             @click="selectTool(tool.id)"
+            @keydown.enter="selectTool(tool.id)"
+            @keydown.space.prevent="selectTool(tool.id)"
             class="group bg-white rounded-3xl border-[3px] border-[#2C3E50] p-5 flex flex-col justify-between gap-4 transition-all duration-200 select-none cartoon-card shadow-[5px_5px_0px_#2C3E50] cursor-pointer hover:bg-[#FFFDF5]"
           >
             <div class="flex items-start gap-4">
@@ -147,7 +151,7 @@
         <input 
           type="file" 
           ref="fileInputRef" 
-          multiple 
+          :multiple="!isSingleFileTool"
           class="hidden" 
           :accept="activeToolMeta.accept"
           @change="handleFileInput" 
@@ -264,7 +268,13 @@
                 <div 
                   v-for="page in splitPages" 
                   :key="page.pageNum"
+                  role="checkbox"
+                  tabindex="0"
+                  :aria-checked="selectedPages.has(page.pageNum)"
+                  :aria-label="`第 ${page.pageNum} 頁`"
                   @click="togglePageSelection(page.pageNum)"
+                  @keydown.enter="togglePageSelection(page.pageNum)"
+                  @keydown.space.prevent="togglePageSelection(page.pageNum)"
                   :class="[
                     'group bg-white rounded-2xl border-[3px] p-2 relative flex flex-col justify-between aspect-[3/4] cursor-pointer transition-all duration-150 select-none',
                     selectedPages.has(page.pageNum) 
@@ -741,7 +751,7 @@
                 <span>合計大小:</span>
                 <span class="font-black text-[#2C3E50]">
                   {{ formatSize(totalBytes) }}
-                  <span v-if="isImageBatchTool" class="text-gray-400">/ 50 MB</span>
+                  <span class="text-gray-400">/ {{ maxBytes / 1048576 }} MB</span>
                 </span>
               </div>
 
@@ -792,6 +802,9 @@
             </div>
             <div v-if="savedPercent > 0" class="pt-2 border-t-[2px] border-dashed border-[#E5D9B6] text-[#0F766E] font-black text-sm">
               🎉 成功瘦身 {{ savedPercent }}%（省下 {{ formatSize(resultStats.originalBytes - resultStats.outputBytes) }}）
+            </div>
+            <div v-else-if="currentToolId === 'compress_pdf'" class="pt-2 border-t-[2px] border-dashed border-[#E5D9B6] text-gray-500">
+              這份檔案已經很精簡，再壓會變大，所以保留原本的品質 👍
             </div>
           </div>
 
@@ -896,12 +909,12 @@
 
 <script setup>
 import { ref, computed, h } from 'vue';
-import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
+// 與後端 main.py 的上限一致
 const MAX_IMAGE_COUNT = 20;
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 
 const currentStep = ref('hub');
 const currentToolId = ref('merge_pdf');
@@ -1100,6 +1113,42 @@ const submitFeedback = async () => {
 };
 
 // ================= PDF.js 本機渲染工具函式 =================
+// PDF.js 體積很大，真的選了 PDF 才載入，首頁才會快
+let pdfjsPromise = null;
+const loadPdfjs = () => {
+  pdfjsPromise ??= import('pdfjs-dist').then(lib => {
+    lib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    return lib;
+  }).catch(err => {
+    pdfjsPromise = null;
+    throw err;
+  });
+  return pdfjsPromise;
+};
+
+const openPdf = async (file) => {
+  const pdfjs = await loadPdfjs();
+  const data = await file.arrayBuffer();
+  // isEvalSupported: false 用來防堵 CVE-2024-4367（惡意 PDF 可在網頁中執行程式）
+  return pdfjs.getDocument({ data, isEvalSupported: false }).promise;
+};
+
+// 換檔或離開工具時遞增，讓上一份 PDF 的縮圖工作自行停止
+let renderSession = 0;
+
+const renderAllThumbnails = async (pdfDoc, pagesRef) => {
+  const session = ++renderSession;
+  isRenderingPages.value = true;
+  for (let i = 1; i <= pdfDoc.numPages && session === renderSession; i++) {
+    const thumb = await renderPageThumbnail(pdfDoc, i, 160);
+    if (session !== renderSession) break;
+    const target = pagesRef.value.find(p => p.pageNum === i);
+    if (target) target.thumbnail = thumb;
+  }
+  if (session === renderSession) isRenderingPages.value = false;
+  pdfDoc.destroy();
+};
+
 const renderPageThumbnail = async (pdfDoc, pageNum, targetWidth = 160) => {
   try {
     const page = await pdfDoc.getPage(pageNum);
@@ -1197,24 +1246,44 @@ const isImageBatchTool = computed(() => {
   return ['compress_images', 'heic_to_jpg', 'images_to_a4_pdf'].includes(currentToolId.value);
 });
 
+// 一次只處理一份 PDF 的工具
+const isSingleFileTool = computed(() => ['split_pdf', 'organize_pdf'].includes(currentToolId.value));
+
+const maxBytes = computed(() => isImageBatchTool.value ? MAX_IMAGE_BYTES : MAX_UPLOAD_BYTES);
+
+const getExt = (name) => name.split('.').pop().toLowerCase();
+
 const appendFiles = async (fileList) => {
-  const incoming = Array.from(fileList || []);
+  let incoming = Array.from(fileList || []);
   if (incoming.length === 0) return;
 
-  if (isImageBatchTool.value) {
-    if (files.value.length + incoming.length > MAX_IMAGE_COUNT) {
-      showToast(`單次最多僅支援上傳 ${MAX_IMAGE_COUNT} 張照片，請分批處理！`);
-      return;
-    }
-    const incomingBytes = incoming.reduce((acc, f) => acc + f.size, 0);
-    if (totalBytes.value + incomingBytes > MAX_IMAGE_BYTES) {
-      showToast('單次上傳照片總大小不可超過 50 MB，請分批處理！');
-      return;
-    }
+  const toolId = currentToolId.value;
+  const allowed = activeToolMeta.value.accept.split(',').map(ext => ext.slice(1));
+  const rejected = incoming.filter(f => !allowed.includes(getExt(f.name)));
+  if (rejected.length > 0) {
+    showToast(`「${rejected[0].name}」格式不符，這個工具只支援 ${allowed.join('、').toUpperCase()}`);
+    incoming = incoming.filter(f => !rejected.includes(f));
+    if (incoming.length === 0) return;
+  }
+
+  if (isSingleFileTool.value && incoming.length > 1) {
+    showToast('這個工具一次處理一份 PDF，已選用第一份');
+    incoming = incoming.slice(0, 1);
+  }
+
+  if (isImageBatchTool.value && files.value.length + incoming.length > MAX_IMAGE_COUNT) {
+    showToast(`單次最多僅支援上傳 ${MAX_IMAGE_COUNT} 張照片，請分批處理！`);
+    return;
+  }
+  const incomingBytes = incoming.reduce((acc, f) => acc + f.size, 0);
+  const existingBytes = isSingleFileTool.value ? 0 : totalBytes.value;
+  if (existingBytes + incomingBytes > maxBytes.value) {
+    showToast(`單次上傳總大小不可超過 ${maxBytes.value / 1048576} MB，請分批處理！`);
+    return;
   }
 
   for (const f of incoming) {
-    const ext = f.name.split('.').pop().toLowerCase();
+    const ext = getExt(f.name);
     const item = {
       id: Math.random().toString(36).substring(2, 9),
       name: f.name,
@@ -1230,63 +1299,42 @@ const appendFiles = async (fileList) => {
     }
 
     if (ext === 'pdf') {
+      let pdfDoc = null;
       try {
-        const arrayBuffer = await f.arrayBuffer();
-        const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        pdfDoc = await openPdf(f);
         item.pages = pdfDoc.numPages;
-        item.thumbnail = await renderPageThumbnail(pdfDoc, 1, 160);
-
-        if (currentToolId.value === 'split_pdf') {
-          files.value = [item];
-          splitPages.value = [];
-          selectedPages.value = new Set([1]);
-          splitParams.value.rangesStr = '1';
-          isRenderingPages.value = true;
-
-          for (let i = 1; i <= pdfDoc.numPages; i++) {
-            splitPages.value.push({ pageNum: i, thumbnail: null });
-          }
-
-          (async () => {
-            for (let i = 1; i <= pdfDoc.numPages; i++) {
-              const thumb = await renderPageThumbnail(pdfDoc, i, 160);
-              const target = splitPages.value.find(p => p.pageNum === i);
-              if (target) target.thumbnail = thumb;
-            }
-            isRenderingPages.value = false;
-          })();
-
-          return;
-        }
-
-        if (currentToolId.value === 'organize_pdf') {
-          files.value = [item];
-          organizePages.value = [];
-          initialOrganizeCount.value = pdfDoc.numPages;
-          isRenderingPages.value = true;
-
-          for (let i = 1; i <= pdfDoc.numPages; i++) {
-            organizePages.value.push({
-              uid: `p_${i}_${Date.now()}`,
-              pageNum: i,
-              rotate: 0,
-              thumbnail: null
-            });
-          }
-
-          (async () => {
-            for (let i = 1; i <= pdfDoc.numPages; i++) {
-              const thumb = await renderPageThumbnail(pdfDoc, i, 160);
-              const target = organizePages.value.find(p => p.pageNum === i);
-              if (target) target.thumbnail = thumb;
-            }
-            isRenderingPages.value = false;
-          })();
-
-          return;
+        if (!isSingleFileTool.value) {
+          item.thumbnail = await renderPageThumbnail(pdfDoc, 1, 160);
+          pdfDoc.destroy();
         }
       } catch (err) {
-        console.error('PDF 解析失敗（可能已加密）:', err);
+        console.error('PDF 解析失敗:', err);
+        if (err?.name === 'PasswordException' && toolId !== 'security_pdf') {
+          showToast(`「${f.name}」有密碼保護，請先用「PDF 加密 / 解鎖」解除密碼`);
+          continue;
+        }
+        if (isSingleFileTool.value) {
+          showToast(`「${f.name}」無法讀取，檔案可能已損毀`);
+          continue;
+        }
+      }
+      // 解析期間使用者已切換到別的工具
+      if (toolId !== currentToolId.value) return;
+
+      if (isSingleFileTool.value) {
+        files.value = [item];
+        const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => ({ pageNum: i + 1, thumbnail: null }));
+        if (toolId === 'split_pdf') {
+          splitPages.value = pages;
+          selectedPages.value = new Set([1]);
+          splitParams.value.rangesStr = '1';
+          renderAllThumbnails(pdfDoc, splitPages);
+        } else {
+          organizePages.value = pages.map(p => ({ ...p, uid: `p_${p.pageNum}_${Date.now()}`, rotate: 0 }));
+          initialOrganizeCount.value = pdfDoc.numPages;
+          renderAllThumbnails(pdfDoc, organizePages);
+        }
+        return;
       }
     }
 
@@ -1494,28 +1542,29 @@ const savedPercent = computed(() => {
   return (((originalBytes - outputBytes) / originalBytes) * 100).toFixed(1);
 });
 
-const selectTool = (toolId) => {
-  currentToolId.value = toolId;
+const releaseThumbnail = (item) => {
+  if (item.thumbnail?.startsWith('blob:')) URL.revokeObjectURL(item.thumbnail);
+};
+
+const clearWorkspace = () => {
+  renderSession++;
+  isRenderingPages.value = false;
+  files.value.forEach(releaseThumbnail);
   files.value = [];
   splitPages.value = [];
   organizePages.value = [];
   selectedPages.value.clear();
+};
+
+const selectTool = (toolId) => {
+  clearWorkspace();
+  currentToolId.value = toolId;
   currentStep.value = 'workspace';
 };
 
 const goToHome = () => {
-  files.value = [];
-  splitPages.value = [];
-  organizePages.value = [];
-  selectedPages.value.clear();
+  clearWorkspace();
   currentStep.value = 'hub';
-};
-
-const clearWorkspace = () => {
-  files.value = [];
-  splitPages.value = [];
-  organizePages.value = [];
-  selectedPages.value.clear();
 };
 
 const triggerFileInput = () => {
@@ -1534,7 +1583,7 @@ const handleDrop = (e) => {
   appendFiles(e.dataTransfer.files);
 };
 
-const removeFile = (index) => files.value.splice(index, 1);
+const removeFile = (index) => files.value.splice(index, 1).forEach(releaseThumbnail);
 
 const moveFile = (index, offset) => {
   const target = index + offset;
@@ -1548,6 +1597,28 @@ const formatSize = (b) => {
   if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
   return (b / 1048576).toFixed(2) + ' MB';
 };
+
+// 用 XMLHttpRequest 而非 fetch，才拿得到真實的上傳進度
+const postConversion = (formData, onUploadProgress) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/convert');
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable) onUploadProgress(e.loaded / e.total);
+  };
+  xhr.onerror = () => reject(new Error('連線中斷，請確認網路後再試一次'));
+  xhr.onload = () => {
+    let data = null;
+    try {
+      data = JSON.parse(xhr.responseText);
+    } catch {
+      // 主機重啟或逾時的時候，回來的會是 HTML 錯誤頁
+    }
+    if (xhr.status === 200 && data) return resolve(data);
+    const detail = typeof data?.detail === 'string' ? data.detail : null;
+    reject(new Error(detail || `伺服器忙碌或正在重新啟動，請稍候一分鐘再試（${xhr.status}）`));
+  };
+  xhr.send(formData);
+});
 
 const executeTool = async () => {
   if (files.value.length === 0) return;
@@ -1566,7 +1637,7 @@ const executeTool = async () => {
   }
 
   isProcessing.value = true;
-  progress.value = 25;
+  progress.value = 0;
   progressText.value = '正在把饅頭放進蒸籠...';
 
   const formData = new FormData();
@@ -1603,16 +1674,13 @@ const executeTool = async () => {
   }
 
   try {
-    progress.value = 65;
-    progressText.value = '正在努力加熱中... ♨️';
-
-    const res = await fetch('/api/convert', { method: 'POST', body: formData });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || '處理失敗');
-    }
-
-    const data = await res.json();
+    const data = await postConversion(formData, (ratio) => {
+      // 上傳佔進度條前 80%，剩下的留給伺服器轉檔
+      progress.value = Math.round(ratio * 80);
+      progressText.value = ratio < 1
+        ? `正在把饅頭放進蒸籠... 已上傳 ${Math.round(ratio * 100)}%`
+        : '正在努力加熱中... ♨️';
+    });
     progress.value = 100;
     downloadUrl.value = data.download_url;
     downloadFilename.value = data.filename;
@@ -1630,8 +1698,6 @@ const executeTool = async () => {
 </script>
 
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&family=Noto+Sans+TC:wght@500;700;900&display=swap');
-
 .font-cartoon {
   font-family: 'Nunito', 'Noto Sans TC', sans-serif;
 }
