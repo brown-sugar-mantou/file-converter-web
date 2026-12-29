@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { toolPages } from './prerender.js'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), toolPages()],
   worker: { format: 'es' },
   server: {
     port: 5173,

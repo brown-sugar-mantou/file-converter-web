@@ -1,14 +1,21 @@
+import { stemOf } from './fileNames.js';
+import { compressImages, heicToJpg, imagesToA4 } from './photoTools.js';
+import { packageFiles } from './zip.js';
+
 /**
  * 直接在使用者的瀏覽器裡處理檔案，不必上傳。
  * 遇到處理不了的檔案一律丟出例外，由呼叫端改用伺服器的 /api/convert。
  */
-const LOCAL_TOOLS = ['merge_pdf', 'split_pdf', 'organize_pdf', 'jpg_to_pdf'];
+const LOCAL_TOOLS = ['merge_pdf', 'split_pdf', 'organize_pdf', 'jpg_to_pdf', 'pdf_to_jpg'];
+// 這些還需要背景畫布 (OffscreenCanvas)，2023 年以前的 Safari 沒有
+const LOCAL_PHOTO_TOOLS = ['compress_images', 'heic_to_jpg', 'images_to_a4_pdf'];
 
 // 這些 App 的內建瀏覽器無法儲存網頁自己產生的檔案，只能從伺服器下載
 const IN_APP_BROWSER = /\bLine\/|FBAN|FBAV|Instagram|MicroMessenger/i;
 
-export const canProcessLocally = (toolId, userAgent) =>
-  LOCAL_TOOLS.includes(toolId) && !IN_APP_BROWSER.test(userAgent);
+export const canProcessLocally = (toolId, userAgent, hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined') =>
+  (LOCAL_TOOLS.includes(toolId) || (hasOffscreenCanvas && LOCAL_PHOTO_TOOLS.includes(toolId)))
+  && !IN_APP_BROWSER.test(userAgent);
 
 /** 解析 "1-3, 5, 8-10"，回傳由小到大且不重複的頁碼；看不懂的片段會略過 */
 export const parsePageRanges = (text, maxPage) => {
@@ -24,9 +31,14 @@ export const parsePageRanges = (text, maxPage) => {
   return [...pages].sort((a, b) => a - b);
 };
 
-export const processLocally = async (toolId, files, params, onProgress = () => {}) => {
+/** 在 Web Worker 裡執行。pdf_to_jpg 不在這裡，見 pdfToJpg.js */
+export const processLocally = async (toolId, files, params, onProgress = () => {}, codec = null) => {
+  if (toolId === 'compress_images') return compressImages(codec, files, params, onProgress);
+  if (toolId === 'heic_to_jpg') return heicToJpg(codec, files, params, onProgress);
+
   const lib = await import('pdf-lib');
   switch (toolId) {
+    case 'images_to_a4_pdf': return imagesToA4(lib, codec, files, params, onProgress);
     case 'merge_pdf': return mergePdfs(lib, files, onProgress);
     case 'split_pdf': return splitPdf(lib, files[0], params, onProgress);
     case 'organize_pdf': return organizePdf(lib, files[0], params);
@@ -59,19 +71,15 @@ const splitPdf = async (lib, file, { mode, rangesStr }, onProgress) => {
   }
 
   const total = src.getPageCount();
-  const entries = {};
+  const entries = [];
   for (let i = 0; i < total; i++) {
     const out = await newPdf(lib);
     copyPages(lib, out, src, [i]);
-    const name = `${stem}_第${i + 1}頁.pdf`;
-    if (total === 1) return pdfResult(out, name);
-    entries[name] = await out.save();
+    const { blob, filename } = await pdfResult(out, `${stem}_第${i + 1}頁.pdf`);
+    entries.push({ name: filename, blob });
     onProgress((i + 1) / total);
   }
-  const { zipSync } = await import('fflate');
-  // PDF 內容本身已壓縮過，再壓只會變慢
-  const zip = zipSync(entries, { level: 0 });
-  return { blob: new Blob([zip], { type: 'application/zip' }), filename: '轉換成果打包.zip' };
+  return packageFiles(entries);
 };
 
 const organizePdf = async (lib, file, { pages }) => {
@@ -97,8 +105,6 @@ const imagesToPdf = async (lib, files, onProgress) => {
 };
 
 // ======================== PDF 共用 ========================
-const stemOf = (name) => name.replace(/\.[^.]*$/, '');
-
 const newPdf = (lib) => lib.PDFDocument.create({ updateMetadata: false });
 
 const pdfResult = async (doc, filename) => ({

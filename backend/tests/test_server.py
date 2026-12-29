@@ -116,3 +116,18 @@ def test_stuck_libreoffice_is_killed(client, tmp_path, monkeypatch):
     assert "逾時" in res.json()["detail"]
     time.sleep(2)
     assert not marker.exists()
+
+
+def test_each_tool_url_serves_its_own_page(client, tmp_path, monkeypatch):
+    for name in ("index.html", "merge-pdf.html", "robots.txt"):
+        (tmp_path / name).write_text(name)
+    (tmp_path.parent / "secret.html").write_text("secret")
+    monkeypatch.setattr(main, "STATIC_DIR", str(tmp_path))
+
+    assert client.get("/merge-pdf").text == "merge-pdf.html"
+    assert client.get("/merge-pdf").headers["content-type"].startswith("text/html")
+    assert client.get("/merge-pdf/").text == "merge-pdf.html"
+    assert client.get("/robots.txt").headers["content-type"].startswith("text/plain")
+    assert client.get("/").text == "index.html"
+    assert client.get("/unknown").text == "index.html"
+    assert client.get("/%2e%2e/secret").text == "index.html"

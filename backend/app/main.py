@@ -546,7 +546,9 @@ if os.path.exists(STATIC_DIR):
 
     @app.get("/{path:path}")
     async def serve_frontend(path: str):
+        # 每個工具有自己的頁面，例如 /merge-pdf 對應 merge-pdf.html
+        page = _static_file(path) or _static_file(path.rstrip("/") + ".html")
         return FileResponse(
-            _static_file(path) or os.path.join(STATIC_DIR, "index.html"),
+            page or os.path.join(STATIC_DIR, "index.html"),
             headers={"Cache-Control": "no-cache"},
         )

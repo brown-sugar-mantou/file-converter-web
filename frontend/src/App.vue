@@ -21,30 +21,31 @@
       <div class="max-w-[1440px] mx-auto px-4 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
         
         <div class="flex items-center space-x-6 lg:space-x-8">
-          <div @click="goToHome" class="flex items-center space-x-2.5 cursor-pointer select-none group">
+          <a href="/" @click="followLink($event, null)" class="flex items-center space-x-2.5 cursor-pointer select-none group">
             <span class="bg-[#FF6B6B] text-white px-3 py-1 rounded-xl border-[3px] border-[#2C3E50] shadow-[3px_3px_0px_#2C3E50] -rotate-3 text-lg sm:text-xl font-black group-hover:rotate-0 transition-transform">
               PDF
             </span>
             <span class="text-xl sm:text-2xl font-black tracking-tight text-[#2C3E50]">黑糖饅頭 🥟</span>
-          </div>
+          </a>
 
           <nav class="hidden md:flex items-center space-x-2 text-sm font-black text-[#2C3E50]">
-            <button 
-              v-for="navId in ['merge_pdf', 'organize_pdf', 'compress_pdf', 'heic_to_jpg']" 
-              :key="navId"
-              @click="selectTool(navId)"
+            <a 
+              v-for="tool in NAV_TOOLS" 
+              :key="tool.id"
+              :href="toolPath(tool)"
+              @click="followLink($event, tool.id)"
               :class="[
                 'px-3 py-1.5 rounded-xl transition-colors cursor-pointer',
-                currentStep === 'workspace' && currentToolId === navId 
+                currentStep === 'workspace' && currentToolId === tool.id 
                   ? 'bg-[#FFF3CD] text-[#FF6B6B] border-[2px] border-[#2C3E50]' 
                   : 'hover:bg-[#FFF9E6] hover:text-[#FF6B6B]'
               ]"
             >
-              {{ getToolTitle(navId) }}
-            </button>
-            <button @click="goToHome" class="px-3 py-1.5 rounded-xl hover:bg-[#FFF9E6] hover:text-[#FF6B6B] transition-colors cursor-pointer">
+              {{ tool.title }}
+            </a>
+            <a href="/" @click="followLink($event, null)" class="px-3 py-1.5 rounded-xl hover:bg-[#FFF9E6] hover:text-[#FF6B6B] transition-colors cursor-pointer">
               所有工具 ▾
-            </button>
+            </a>
           </nav>
         </div>
 
@@ -99,19 +100,16 @@
 
         <!-- 卡通卡片網格 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 pt-2">
-          <div 
+          <a 
             v-for="tool in filteredTools" 
             :key="tool.id"
-            role="button"
-            tabindex="0"
-            @click="selectTool(tool.id)"
-            @keydown.enter="selectTool(tool.id)"
-            @keydown.space.prevent="selectTool(tool.id)"
+            :href="toolPath(tool)"
+            @click="followLink($event, tool.id)"
             class="group bg-white rounded-3xl border-[3px] border-[#2C3E50] p-5 flex flex-col justify-between gap-4 transition-all duration-200 select-none cartoon-card shadow-[5px_5px_0px_#2C3E50] cursor-pointer hover:bg-[#FFFDF5]"
           >
             <div class="flex items-start gap-4">
               <div :class="['w-12 h-12 shrink-0 rounded-2xl flex items-center justify-center text-white border-[3px] border-[#2C3E50] shadow-[2px_2px_0px_#2C3E50] transition-transform group-hover:scale-105', tool.iconBg]">
-                <component :is="tool.iconSvg" />
+                <component :is="ICONS[tool.id]" />
               </div>
 
               <div class="space-y-1 flex-1 min-w-0">
@@ -141,7 +139,7 @@
                 立即使用
               </span>
             </div>
-          </div>
+          </a>
         </div>
       </section>
 
@@ -161,22 +159,23 @@
         <div class="bg-white border-b-[3px] border-[#2C3E50] py-3 px-4 sm:px-6 shadow-xs">
           <div class="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-              <button @click="goToHome" class="text-xs sm:text-sm font-black text-[#2C3E50] hover:text-[#FF6B6B] flex items-center gap-1 bg-[#F0F4F8] px-3 py-1.5 rounded-xl border-[2px] border-[#2C3E50] shadow-[2px_2px_0px_#2C3E50] cartoon-btn cursor-pointer">
+              <a href="/" @click="followLink($event, null)" class="text-xs sm:text-sm font-black text-[#2C3E50] hover:text-[#FF6B6B] flex items-center gap-1 bg-[#F0F4F8] px-3 py-1.5 rounded-xl border-[2px] border-[#2C3E50] shadow-[2px_2px_0px_#2C3E50] cartoon-btn cursor-pointer">
                 <span>← 大廳</span>
-              </button>
+              </a>
               <div class="flex items-center gap-2">
                 <span :class="['w-8 h-8 rounded-xl flex items-center justify-center text-white border-[2px] border-[#2C3E50]', activeToolMeta.iconBg]">
-                  <component :is="activeToolMeta.iconSvg" />
+                  <component :is="ICONS[currentToolId]" />
                 </span>
                 <span class="text-base sm:text-lg font-black text-[#2C3E50]">{{ activeToolMeta.title }}</span>
               </div>
             </div>
 
             <div class="flex items-center gap-1.5 overflow-x-auto max-w-full py-1">
-              <button
-                v-for="t in tools"
+              <a
+                v-for="t in TOOLS"
                 :key="t.id"
-                @click="selectTool(t.id)"
+                :href="toolPath(t)"
+                @click="followLink($event, t.id)"
                 :class="[
                   'px-2.5 py-1 rounded-lg text-xs font-black whitespace-nowrap border-[2px] transition-all cursor-pointer',
                   currentToolId === t.id
@@ -185,7 +184,7 @@
                 ]"
               >
                 {{ t.title }}
-              </button>
+              </a>
             </div>
 
             <button v-if="files.length > 0" @click="clearWorkspace" class="text-xs font-black text-slate-400 hover:text-[#FF6B6B] cursor-pointer">
@@ -221,7 +220,7 @@
                   支援 {{ badge }}
                 </span>
                 <span v-if="isImageBatchTool" class="px-2.5 py-0.5 text-xs font-black text-[#FF6B6B] bg-[#FFF0F0] border-[2px] border-[#FF6B6B] rounded-lg">
-                  上限 {{ MAX_IMAGE_COUNT }} 張 / 50 MB
+                  上限 {{ limits.count }} 張 / {{ limits.bytes / MB }} MB
                 </span>
               </div>
             </div>
@@ -755,14 +754,14 @@
                 <span>檔案數量:</span>
                 <span class="font-black text-[#2C3E50]">
                   {{ files.length }} 個
-                  <span v-if="isImageBatchTool" class="text-gray-400">/ {{ MAX_IMAGE_COUNT }}</span>
+                  <span v-if="isImageBatchTool" class="text-gray-400">/ {{ limits.count }}</span>
                 </span>
               </div>
               <div class="flex justify-between">
                 <span>合計大小:</span>
                 <span class="font-black text-[#2C3E50]">
                   {{ formatSize(totalBytes) }}
-                  <span class="text-gray-400">/ {{ maxBytes / 1048576 }} MB</span>
+                  <span class="text-gray-400">/ {{ limits.bytes / MB }} MB</span>
                 </span>
               </div>
 
@@ -837,12 +836,12 @@
           </a>
 
           <div class="pt-3 flex items-center justify-between text-xs font-black border-t-[2px] border-slate-100">
-            <button @click="selectTool(currentToolId)" class="text-[#FF6B6B] hover:underline cursor-pointer">
+            <button @click="startOver" class="text-[#FF6B6B] hover:underline cursor-pointer">
               ↻ 再處理一批
             </button>
-            <button @click="goToHome" class="text-gray-400 hover:text-[#2C3E50] cursor-pointer">
+            <a href="/" @click="followLink($event, null)" class="text-gray-400 hover:text-[#2C3E50] cursor-pointer">
               ← 返回大廳
-            </button>
+            </a>
           </div>
           <p v-if="processedLocally" class="text-[11px] font-bold text-[#0F766E]">🔒 全程在你的裝置上完成，檔案沒有上傳</p>
           <p v-else class="text-[11px] font-bold text-gray-400">🔥 暫存檔案將於 30 分鐘後自動銷毀</p>
@@ -933,17 +932,21 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
+import { ref, computed, h, watchEffect } from 'vue';
 import { canProcessLocally, parsePageRanges } from './localTools.js';
+import { openPdf } from './pdfjs.js';
+import { convertPdfsToJpg } from './pdfToJpg.js';
 import { runLocally } from './runLocally.js';
+import { HOME_TITLE, TOOLS, findToolByPath, toolPath, toolTitle } from './tools.js';
 
-// 與後端 main.py 的上限一致
-const MAX_IMAGE_COUNT = 20;
-const MAX_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+const MB = 1024 * 1024;
+// 伺服器的上限，與後端 main.py 一致
+const SERVER_LIMITS = { count: Infinity, bytes: 100 * MB };
+const SERVER_PHOTO_LIMITS = { count: 20, bytes: 50 * MB };
+// 在使用者裝置上處理時不占用伺服器，可以放寬
+const LOCAL_PHOTO_LIMITS = { count: 100, bytes: 500 * MB };
 
-const LOCAL_TOOL_NOTE = '⚡ 直接在你的裝置上處理，檔案不必上傳。少數特殊檔案（例如含表單的 PDF）才會改由伺服器處理。';
+const LOCAL_TOOL_NOTE = '⚡ 直接在你的裝置上處理，檔案不必上傳。少數特殊檔案才會改由伺服器處理。';
 
 const currentStep = ref('hub');
 const currentToolId = ref('merge_pdf');
@@ -1143,27 +1146,7 @@ const submitFeedback = async () => {
   }
 };
 
-// ================= PDF.js 本機渲染工具函式 =================
-// PDF.js 體積很大，真的選了 PDF 才載入，首頁才會快
-let pdfjsPromise = null;
-const loadPdfjs = () => {
-  pdfjsPromise ??= import('pdfjs-dist').then(lib => {
-    lib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-    return lib;
-  }).catch(err => {
-    pdfjsPromise = null;
-    throw err;
-  });
-  return pdfjsPromise;
-};
-
-const openPdf = async (file) => {
-  const pdfjs = await loadPdfjs();
-  const data = await file.arrayBuffer();
-  // isEvalSupported: false 用來防堵 CVE-2024-4367（惡意 PDF 可在網頁中執行程式）
-  return pdfjs.getDocument({ data, isEvalSupported: false }).promise;
-};
-
+// ================= PDF 縮圖 =================
 // 換檔或離開工具時遞增，讓上一份 PDF 的縮圖工作自行停止
 let renderSession = 0;
 
@@ -1263,7 +1246,8 @@ const isLocalTool = computed(() => canProcessLocally(currentToolId.value, naviga
 // 一次只處理一份 PDF 的工具
 const isSingleFileTool = computed(() => ['split_pdf', 'organize_pdf'].includes(currentToolId.value));
 
-const maxBytes = computed(() => isImageBatchTool.value ? MAX_IMAGE_BYTES : MAX_UPLOAD_BYTES);
+const serverLimits = computed(() => isImageBatchTool.value ? SERVER_PHOTO_LIMITS : SERVER_LIMITS);
+const limits = computed(() => isImageBatchTool.value && isLocalTool.value ? LOCAL_PHOTO_LIMITS : serverLimits.value);
 
 const getExt = (name) => name.split('.').pop().toLowerCase();
 
@@ -1290,30 +1274,26 @@ const appendFiles = async (fileList) => {
     incoming = incoming.slice(0, 1);
   }
 
-  if (isImageBatchTool.value && files.value.length + incoming.length > MAX_IMAGE_COUNT) {
-    showToast(`單次最多僅支援上傳 ${MAX_IMAGE_COUNT} 張照片，請分批處理！`);
+  if (files.value.length + incoming.length > limits.value.count) {
+    showToast(`單次最多 ${limits.value.count} 張照片，請分批處理！`);
     return;
   }
   const incomingBytes = incoming.reduce((acc, f) => acc + f.size, 0);
   const existingBytes = isSingleFileTool.value ? 0 : totalBytes.value;
-  if (existingBytes + incomingBytes > maxBytes.value) {
-    showToast(`單次上傳總大小不可超過 ${maxBytes.value / 1048576} MB，請分批處理！`);
+  if (existingBytes + incomingBytes > limits.value.bytes) {
+    showToast(`單次總大小不可超過 ${limits.value.bytes / MB} MB，請分批處理！`);
     return;
   }
 
-  const items = incoming.map((f) => {
-    const ext = getExt(f.name);
-    const previewable = f.type.startsWith('image/') && ext !== 'heic' && ext !== 'heif';
-    return {
-      id: Math.random().toString(36).substring(2, 9),
-      name: f.name,
-      size: f.size,
-      ext,
-      rawFile: f,
-      pages: null,
-      thumbnail: previewable ? URL.createObjectURL(f) : null
-    };
-  });
+  const items = incoming.map(f => ({
+    id: Math.random().toString(36).substring(2, 9),
+    name: f.name,
+    size: f.size,
+    ext: getExt(f.name),
+    rawFile: f,
+    pages: null,
+    thumbnail: null
+  }));
 
   const session = fileSession;
   readingBatches.value++;
@@ -1323,6 +1303,7 @@ const appendFiles = async (fileList) => {
     } else {
       // 先全部列出來，再逐一補上頁數與縮圖
       files.value.push(...items);
+      addPhotoThumbnails(items.filter(item => item.ext !== 'pdf'));
       for (const item of items) {
         if (item.ext === 'pdf') await readPdfDetails(item.id, session);
         if (session !== fileSession) return;
@@ -1330,6 +1311,26 @@ const appendFiles = async (fileList) => {
     }
   } finally {
     if (session === fileSession) readingBatches.value--;
+  }
+};
+
+/** 逐張產生小縮圖。直接顯示上百張原尺寸照片會讓手機記憶體不足 */
+const addPhotoThumbnails = async (items) => {
+  for (const { id, rawFile } of items) {
+    let url;
+    try {
+      const bitmap = await createImageBitmap(rawFile, { resizeWidth: 320, resizeQuality: 'medium' });
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      url = canvas.toDataURL('image/webp', 0.8);
+    } catch {
+      continue; // Word 檔，或瀏覽器看不懂的照片 (例如 HEIC)，顯示預設圖示就好
+    }
+    const item = files.value.find(f => f.id === id);
+    if (item) item.thumbnail = url;
   }
 };
 
@@ -1390,180 +1391,24 @@ const categories = [
   { id: 'security', name: '安全加密' }
 ];
 
-const makeIcon = (pathD, textBadge = null) => {
-  return {
-    render() {
-      if (textBadge) {
-        return h('span', { class: 'font-black text-sm tracking-tight' }, textBadge);
-      }
-      return h('svg', { class: 'w-6 h-6 fill-current', viewBox: '0 0 24 24' }, [
-        h('path', { d: pathD })
-      ]);
-    }
-  };
-};
+const ICONS = Object.fromEntries(TOOLS.map(({ id, icon: [path, text] }) => [id, () => text
+  ? h('span', { class: 'font-black text-sm tracking-tight' }, text)
+  : h('svg', { class: 'w-6 h-6 fill-current', viewBox: '0 0 24 24' }, [h('path', { d: path })])]));
 
-const tools = [
-  {
-    id: 'merge_pdf',
-    category: 'organize',
-    title: '合併PDF',
-    desc: '合併多個 PDF 文檔，拖曳卡片即可自由排列順序！',
-    badges: ['PDF'],
-    iconBg: 'bg-[#FF6B6B]',
-    iconSvg: makeIcon('M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z'),
-    accept: '.pdf',
-    buttonText: '選擇多個 PDF 檔案',
-    actionText: '合併 PDF →'
-  },
-  {
-    id: 'split_pdf',
-    category: 'organize',
-    title: '拆分PDF',
-    desc: '視覺化點選想留下的頁面，或全部拆為獨立單頁。',
-    badges: ['PDF'],
-    iconBg: 'bg-[#FECA57]',
-    iconSvg: makeIcon('M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '拆分 PDF →'
-  },
-  {
-    id: 'organize_pdf',
-    category: 'organize',
-    title: 'PDF 旋轉刪頁',
-    desc: '單頁旋轉 90°、刪除空白頁、調整前後頁序一氣呵成！',
-    badges: ['PDF'],
-    iconBg: 'bg-[#FF9F43]',
-    iconSvg: makeIcon('M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '儲存整理結果 →'
-  },
-  {
-    id: 'compress_pdf',
-    category: 'optimize',
-    title: 'PDF 極限壓縮',
-    desc: '文字維持清晰、可選取，自動逼近目標 MB 或手動壓到最小。',
-    badges: ['PDF'],
-    iconBg: 'bg-[#48DBFB]',
-    iconSvg: makeIcon('M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '開始極限壓縮 →'
-  },
-  {
-    id: 'compress_images',
-    category: 'optimize',
-    title: '照片批次壓縮',
-    desc: '多張照片一次縮放瘦身成 JPEG 或 WebP（限 20 張 / 50 MB）。',
-    badges: ['JPG', 'PNG', 'HEIC'],
-    iconBg: 'bg-[#10AC84]',
-    iconSvg: makeIcon('M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z'),
-    accept: '.jpg,.jpeg,.png,.webp,.bmp,.heic,.heif',
-    buttonText: '選擇多張照片',
-    actionText: '批次極限壓縮 →'
-  },
-  {
-    id: 'images_to_a4_pdf',
-    category: 'convert',
-    title: '照片排版 A4',
-    desc: '多張照片自動依每頁 1 / 2 / 4 張整齊排進 A4 PDF（限 20 張）。',
-    badges: ['JPG', 'PNG', 'HEIC'],
-    iconBg: 'bg-[#EE5253]',
-    iconSvg: makeIcon('M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z'),
-    accept: '.jpg,.jpeg,.png,.webp,.bmp,.heic,.heif',
-    buttonText: '選擇多張照片',
-    actionText: '產生 A4 PDF →'
-  },
-  {
-    id: 'heic_to_jpg',
-    category: 'convert',
-    title: 'HEIC 轉 JPG',
-    desc: '將蘋果手機的 HEIC 照片快速轉成通用 JPG 並自動轉正。',
-    badges: ['HEIC', 'HEIF'],
-    iconBg: 'bg-[#FF9F43]',
-    iconSvg: makeIcon(null, 'HEIC'),
-    accept: '.heic,.heif',
-    buttonText: '選擇 HEIC 照片',
-    actionText: '轉換為 JPG →'
-  },
-  {
-    id: 'pdf_to_word',
-    category: 'convert',
-    title: 'PDF 轉 Word',
-    desc: '輕鬆將 PDF 轉為可編輯的 DOCX 文檔。',
-    badges: ['PDF', 'DOCX'],
-    iconBg: 'bg-[#1DD1A1]',
-    iconSvg: makeIcon(null, 'W'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '轉換為 Word →'
-  },
-  {
-    id: 'word_to_pdf',
-    category: 'convert',
-    title: 'Word 轉 PDF',
-    desc: '將 DOC 或 DOCX 轉換為 PDF 文檔，保持排版品質。',
-    badges: ['DOCX', 'DOC'],
-    iconBg: 'bg-[#54A0FF]',
-    iconSvg: makeIcon(null, 'W'),
-    accept: '.docx,.doc',
-    buttonText: '選擇 Word 文件',
-    actionText: '轉換為 PDF →'
-  },
-  {
-    id: 'pdf_to_jpg',
-    category: 'convert',
-    title: 'PDF轉JPG',
-    desc: '將 PDF 每一頁快速轉存為高畫質 JPG 圖片。',
-    badges: ['PDF', 'JPG'],
-    iconBg: 'bg-[#FECA57]',
-    iconSvg: makeIcon('M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '轉換為 JPG →'
-  },
-  {
-    id: 'jpg_to_pdf',
-    category: 'convert',
-    title: 'JPG轉PDF',
-    desc: '將多張圖片依序合併轉換為一份 PDF 文件。',
-    badges: ['JPG', 'PNG'],
-    iconBg: 'bg-[#FF6B6B]',
-    iconSvg: makeIcon('M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z'),
-    accept: '.jpg,.jpeg,.png',
-    buttonText: '選擇多張圖片',
-    actionText: '合併為 PDF →'
-  },
-  {
-    id: 'security_pdf',
-    category: 'security',
-    title: 'PDF 加密 / 解鎖',
-    desc: '幫重要 PDF 設定開啟密碼，或移除已知密碼的 PDF 限制。',
-    badges: ['PDF', 'AES-256'],
-    iconBg: 'bg-[#5F27CD]',
-    iconSvg: makeIcon('M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z'),
-    accept: '.pdf',
-    buttonText: '選擇 PDF 檔案',
-    actionText: '執行安全處理 →'
-  }
-];
-
-const getToolTitle = (id) => tools.find(t => t.id === id)?.title || '';
+const NAV_TOOLS = ['merge_pdf', 'organize_pdf', 'compress_pdf', 'heic_to_jpg'].map(id => TOOLS.find(t => t.id === id));
 
 const getCategoryCount = (catId) => {
-  if (catId === 'all') return tools.length;
-  return tools.filter(t => t.category === catId).length;
+  if (catId === 'all') return TOOLS.length;
+  return TOOLS.filter(t => t.category === catId).length;
 };
 
 const filteredTools = computed(() => {
-  if (activeCategory.value === 'all') return tools;
-  return tools.filter(t => t.category === activeCategory.value);
+  if (activeCategory.value === 'all') return TOOLS;
+  return TOOLS.filter(t => t.category === activeCategory.value);
 });
 
 const activeToolMeta = computed(() => {
-  return tools.find(t => t.id === currentToolId.value) || tools[0];
+  return TOOLS.find(t => t.id === currentToolId.value) || TOOLS[0];
 });
 
 const totalBytes = computed(() => {
@@ -1571,8 +1416,8 @@ const totalBytes = computed(() => {
 });
 
 const quotaPercent = computed(() => {
-  const countPct = (files.value.length / MAX_IMAGE_COUNT) * 100;
-  const bytesPct = (totalBytes.value / MAX_IMAGE_BYTES) * 100;
+  const countPct = (files.value.length / limits.value.count) * 100;
+  const bytesPct = (totalBytes.value / limits.value.bytes) * 100;
   return Math.max(countPct, bytesPct);
 });
 
@@ -1582,39 +1427,78 @@ const savedPercent = computed(() => {
   return (((originalBytes - outputBytes) / originalBytes) * 100).toFixed(1);
 });
 
-const releaseThumbnail = (item) => {
-  if (item.thumbnail?.startsWith('blob:')) URL.revokeObjectURL(item.thumbnail);
-};
-
 const setDownload = (url, filename) => {
   if (downloadUrl.value.startsWith('blob:')) URL.revokeObjectURL(downloadUrl.value);
   downloadUrl.value = url;
   downloadFilename.value = filename;
 };
 
+// 正在進行的轉檔；離開工具時中止，成品才不會突然跳出來
+let currentJob = null;
+
 const clearWorkspace = () => {
+  currentJob?.abort();
+  isProcessing.value = false;
   setDownload('', '');
   fileSession++;
   readingBatches.value = 0;
   renderSession++;
   isRenderingPages.value = false;
-  files.value.forEach(releaseThumbnail);
   files.value = [];
   splitPages.value = [];
   organizePages.value = [];
   selectedPages.value.clear();
 };
 
-const selectTool = (toolId) => {
-  clearWorkspace();
-  currentToolId.value = toolId;
-  currentStep.value = 'workspace';
+// ================= 網址與上一頁 =================
+/** 依網址顯示畫面；切換到別的工具時清空檔案 */
+const showPath = () => {
+  const tool = findToolByPath(location.pathname);
+  if (!tool) {
+    clearWorkspace();
+    currentStep.value = 'hub';
+    return;
+  }
+  if (tool.id !== currentToolId.value || currentStep.value === 'hub') clearWorkspace();
+  currentToolId.value = tool.id;
+  // 成品頁也是一筆瀏覽紀錄：按上一頁會回到設定畫面，檔案還在，可以調整後重做
+  currentStep.value = history.state?.isResult && downloadUrl.value ? 'success' : 'workspace';
 };
 
-const goToHome = () => {
-  clearWorkspace();
-  currentStep.value = 'hub';
+const goTo = (path) => {
+  if (path !== location.pathname) {
+    history.pushState(null, '', path);
+    window.scrollTo(0, 0);
+  }
+  showPath();
 };
+
+/** 一般點擊在頁內切換；按住 Ctrl / ⌘ 或用滑鼠中鍵時，交給瀏覽器開新分頁 */
+const followLink = (event, toolId) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (toolId && toolId === currentToolId.value && currentStep.value === 'success') return startOver();
+  goTo(toolId ? toolPath(TOOLS.find(t => t.id === toolId)) : '/');
+};
+
+const showResult = () => {
+  if (!history.state?.isResult) history.pushState({ isResult: true }, '');
+  currentStep.value = 'success';
+};
+
+const startOver = () => {
+  clearWorkspace();
+  history.back(); // 成品頁的上一筆就是這個工具的設定畫面
+};
+
+window.addEventListener('popstate', showPath);
+// 重新整理後成品已經不在了，不能停在成品頁
+if (history.state?.isResult) history.replaceState(null, '');
+showPath();
+
+watchEffect(() => {
+  document.title = currentStep.value === 'hub' ? HOME_TITLE : toolTitle(activeToolMeta.value);
+});
 
 const triggerFileInput = () => {
   if (fileInputRef.value) {
@@ -1632,7 +1516,7 @@ const handleDrop = (e) => {
   appendFiles(e.dataTransfer.files);
 };
 
-const removeFile = (index) => files.value.splice(index, 1).forEach(releaseThumbnail);
+const removeFile = (index) => files.value.splice(index, 1);
 
 const moveFile = (index, offset) => {
   const target = index + offset;
@@ -1648,8 +1532,12 @@ const formatSize = (b) => {
 };
 
 // 用 XMLHttpRequest 而非 fetch，才拿得到真實的上傳進度
-const postConversion = (formData, onUploadProgress) => new Promise((resolve, reject) => {
+const postConversion = (formData, onUploadProgress, signal) => new Promise((resolve, reject) => {
   const xhr = new XMLHttpRequest();
+  signal.addEventListener('abort', () => {
+    xhr.abort();
+    reject(signal.reason);
+  }, { once: true });
   xhr.open('POST', '/api/convert');
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) onUploadProgress(e.loaded / e.total);
@@ -1670,33 +1558,40 @@ const postConversion = (formData, onUploadProgress) => new Promise((resolve, rej
 });
 
 const localParams = () => {
-  if (currentToolId.value === 'split_pdf') {
-    return { mode: splitParams.value.mode, rangesStr: splitParams.value.rangesStr };
+  switch (currentToolId.value) {
+    case 'split_pdf': return { mode: splitParams.value.mode, rangesStr: splitParams.value.rangesStr };
+    case 'organize_pdf': return { pages: organizePages.value.map(p => ({ page: p.pageNum, rotate: p.rotate })) };
+    case 'compress_images': return { ...compressImgParams.value };
+    case 'heic_to_jpg': return { ...heicParams.value };
+    case 'images_to_a4_pdf': return { ...a4Params.value };
+    default: return {};
   }
-  if (currentToolId.value === 'organize_pdf') {
-    return { pages: organizePages.value.map(p => ({ page: p.pageNum, rotate: p.rotate })) };
-  }
-  return {};
 };
 
 /** 在瀏覽器裡處理；這個工具或檔案不適用時回傳 null，由伺服器接手 */
-const runOnDevice = async () => {
+const runOnDevice = async (signal) => {
   if (!isLocalTool.value) return null;
   progressText.value = '正在你的裝置上加熱饅頭... ♨️';
+  const inputs = files.value.map(({ name, pages, rawFile }) => ({ name, pages, rawFile }));
+  const onProgress = (ratio) => { progress.value = Math.round(ratio * 90); };
   try {
-    const inputs = files.value.map(({ name, pages, rawFile }) => ({ name, pages, rawFile }));
-    const { blob, filename } = await runLocally(currentToolId.value, inputs, localParams(), (ratio) => {
-      progress.value = Math.round(ratio * 90);
-    });
+    const { blob, filename } = currentToolId.value === 'pdf_to_jpg'
+      ? await convertPdfsToJpg(openPdf, inputs, onProgress, signal)
+      : await runLocally(currentToolId.value, inputs, localParams(), onProgress, signal);
     return { url: URL.createObjectURL(blob), filename, bytes: blob.size, local: true };
   } catch (err) {
+    signal.throwIfAborted();
     console.warn('改由伺服器處理:', err.message);
+    const { count, bytes } = serverLimits.value;
+    if (inputs.length > count || totalBytes.value > bytes) {
+      throw new Error(`${err.message}。改由伺服器處理時，單次最多 ${count} 張、${bytes / MB} MB，請分批再試`);
+    }
     progress.value = 0;
     return null;
   }
 };
 
-const runOnServer = async () => {
+const runOnServer = async (signal) => {
   progressText.value = '正在把饅頭放進蒸籠...';
 
   const formData = new FormData();
@@ -1739,7 +1634,7 @@ const runOnServer = async () => {
     progressText.value = ratio < 1
       ? `正在把饅頭放進蒸籠... 已上傳 ${Math.round(ratio * 100)}%`
       : '正在努力加熱中... ♨️';
-  });
+  }, signal);
   return {
     url: data.download_url,
     filename: data.filename,
@@ -1755,7 +1650,7 @@ const retryAsPictures = async () => {
   currentStep.value = 'workspace';
   await executeTool();
   // 沒成功就回到原本的結果，保留文字的版本仍可下載
-  if (currentStep.value === 'workspace') currentStep.value = 'success';
+  if (currentStep.value === 'workspace' && downloadUrl.value) currentStep.value = 'success';
   // 只影響這一次，下一批檔案仍預設保留文字
   compressPdfParams.value.keepText = true;
 };
@@ -1776,10 +1671,12 @@ const executeTool = async () => {
     return;
   }
 
+  const job = currentJob = new AbortController();
   isProcessing.value = true;
   progress.value = 0;
   try {
-    const result = await runOnDevice() ?? await runOnServer();
+    const result = await runOnDevice(job.signal) ?? await runOnServer(job.signal);
+    job.signal.throwIfAborted();
     progress.value = 100;
     setDownload(result.url, result.filename);
     processedLocally.value = result.local;
@@ -1789,11 +1686,11 @@ const executeTool = async () => {
       targetMissed: result.targetMissed ?? false,
       keptText: compressPdfParams.value.keepText
     };
-    currentStep.value = 'success';
+    showResult();
   } catch (err) {
-    showToast(`執行失敗：${err.message}`);
+    if (!job.signal.aborted) showToast(`執行失敗：${err.message}`);
   } finally {
-    isProcessing.value = false;
+    if (currentJob === job) isProcessing.value = false;
   }
 };
 </script>
