@@ -234,6 +234,7 @@
             </button>
 
             <p class="text-xs font-bold text-gray-400">或直接把檔案拖放到這裡 ✨</p>
+            <p v-if="isLocalTool" class="text-xs font-bold text-[#0F766E] max-w-md">{{ LOCAL_TOOL_NOTE }}</p>
           </div>
         </div>
 
@@ -765,6 +766,8 @@
               </div>
             </div>
 
+            <p v-if="isLocalTool" class="text-[11px] font-bold text-[#0F766E] leading-relaxed">{{ LOCAL_TOOL_NOTE }}</p>
+
             <button @click="executeTool" :disabled="isProcessing" class="cartoon-btn w-full py-4 rounded-2xl bg-[#FF6B6B] text-white border-[3px] border-[#2C3E50] shadow-[4px_4px_0px_#2C3E50] font-black text-lg transition-all flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
               <span>{{ isProcessing ? '饅頭加熱中... ♨️' : activeToolMeta.actionText }}</span>
             </button>
@@ -820,7 +823,8 @@
               ← 返回大廳
             </button>
           </div>
-          <p class="text-[11px] font-bold text-gray-400">🔥 暫存檔案將於 30 分鐘後自動銷毀</p>
+          <p v-if="processedLocally" class="text-[11px] font-bold text-[#0F766E]">🔒 全程在你的裝置上完成，檔案沒有上傳</p>
+          <p v-else class="text-[11px] font-bold text-gray-400">🔥 暫存檔案將於 30 分鐘後自動銷毀</p>
         </div>
       </section>
 
@@ -910,11 +914,15 @@
 <script setup>
 import { ref, computed, h } from 'vue';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
+import { canProcessLocally, parsePageRanges } from './localTools.js';
+import { runLocally } from './runLocally.js';
 
 // 與後端 main.py 的上限一致
 const MAX_IMAGE_COUNT = 20;
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+
+const LOCAL_TOOL_NOTE = '⚡ 直接在你的裝置上處理，檔案不必上傳。少數特殊檔案（例如含表單的 PDF）才會改由伺服器處理。';
 
 const currentStep = ref('hub');
 const currentToolId = ref('merge_pdf');
@@ -928,6 +936,7 @@ const progress = ref(0);
 const progressText = ref('');
 const downloadUrl = ref('');
 const downloadFilename = ref('');
+const processedLocally = ref(false);
 const resultStats = ref({ originalBytes: 0, outputBytes: 0 });
 
 // ================= 拖曳排序狀態 =================
@@ -1189,25 +1198,6 @@ const numbersToRanges = (arr) => {
   return ranges.join(', ');
 };
 
-const rangesToNumbers = (str, maxPages) => {
-  const pages = new Set();
-  const parts = str.split(',').map(s => s.trim()).filter(Boolean);
-  for (const part of parts) {
-    if (part.includes('-')) {
-      const [s, e] = part.split('-').map(Number);
-      if (!isNaN(s) && !isNaN(e)) {
-        const low = Math.max(1, Math.min(s, e));
-        const high = Math.min(maxPages, Math.max(s, e));
-        for (let i = low; i <= high; i++) pages.add(i);
-      }
-    } else {
-      const n = Number(part);
-      if (!isNaN(n) && n >= 1 && n <= maxPages) pages.add(n);
-    }
-  }
-  return pages;
-};
-
 const togglePageSelection = (pageNum) => {
   if (selectedPages.value.has(pageNum)) {
     selectedPages.value.delete(pageNum);
@@ -1237,7 +1227,7 @@ const selectEvenPages = () => {
 
 const onRangesInput = () => {
   if (splitPages.value.length > 0) {
-    selectedPages.value = rangesToNumbers(splitParams.value.rangesStr, splitPages.value.length);
+    selectedPages.value = new Set(parsePageRanges(splitParams.value.rangesStr, splitPages.value.length));
   }
 };
 
@@ -1245,6 +1235,8 @@ const onRangesInput = () => {
 const isImageBatchTool = computed(() => {
   return ['compress_images', 'heic_to_jpg', 'images_to_a4_pdf'].includes(currentToolId.value);
 });
+
+const isLocalTool = computed(() => canProcessLocally(currentToolId.value, navigator.userAgent));
 
 // 一次只處理一份 PDF 的工具
 const isSingleFileTool = computed(() => ['split_pdf', 'organize_pdf'].includes(currentToolId.value));
@@ -1546,7 +1538,14 @@ const releaseThumbnail = (item) => {
   if (item.thumbnail?.startsWith('blob:')) URL.revokeObjectURL(item.thumbnail);
 };
 
+const setDownload = (url, filename) => {
+  if (downloadUrl.value.startsWith('blob:')) URL.revokeObjectURL(downloadUrl.value);
+  downloadUrl.value = url;
+  downloadFilename.value = filename;
+};
+
 const clearWorkspace = () => {
+  setDownload('', '');
   renderSession++;
   isRenderingPages.value = false;
   files.value.forEach(releaseThumbnail);
@@ -1620,24 +1619,34 @@ const postConversion = (formData, onUploadProgress) => new Promise((resolve, rej
   xhr.send(formData);
 });
 
-const executeTool = async () => {
-  if (files.value.length === 0) return;
+const localParams = () => {
+  if (currentToolId.value === 'split_pdf') {
+    return { mode: splitParams.value.mode, rangesStr: splitParams.value.rangesStr };
+  }
+  if (currentToolId.value === 'organize_pdf') {
+    return { pages: organizePages.value.map(p => ({ page: p.pageNum, rotate: p.rotate })) };
+  }
+  return {};
+};
 
-  if (currentToolId.value === 'split_pdf' && splitParams.value.mode === 'ranges' && !splitParams.value.rangesStr.trim()) {
-    showToast('請至少勾選一頁或輸入拆分範圍！');
-    return;
+/** 在瀏覽器裡處理；這個工具或檔案不適用時回傳 null，由伺服器接手 */
+const runOnDevice = async () => {
+  if (!isLocalTool.value) return null;
+  progressText.value = '正在你的裝置上加熱饅頭... ♨️';
+  try {
+    const inputs = files.value.map(({ name, pages, rawFile }) => ({ name, pages, rawFile }));
+    const { blob, filename } = await runLocally(currentToolId.value, inputs, localParams(), (ratio) => {
+      progress.value = Math.round(ratio * 90);
+    });
+    return { url: URL.createObjectURL(blob), filename, bytes: blob.size, local: true };
+  } catch (err) {
+    console.warn('改由伺服器處理:', err.message);
+    progress.value = 0;
+    return null;
   }
-  if (currentToolId.value === 'organize_pdf' && organizePages.value.length === 0) {
-    showToast('請至少保留 1 頁 PDF！');
-    return;
-  }
-  if (currentToolId.value === 'security_pdf' && !securityParams.value.password.trim()) {
-    showToast('請輸入 PDF 密碼！');
-    return;
-  }
+};
 
-  isProcessing.value = true;
-  progress.value = 0;
+const runOnServer = async () => {
   progressText.value = '正在把饅頭放進蒸籠...';
 
   const formData = new FormData();
@@ -1673,21 +1682,40 @@ const executeTool = async () => {
     formData.append('heic_quality', heicParams.value.quality);
   }
 
+  const data = await postConversion(formData, (ratio) => {
+    // 上傳佔進度條前 80%，剩下的留給伺服器轉檔
+    progress.value = Math.round(ratio * 80);
+    progressText.value = ratio < 1
+      ? `正在把饅頭放進蒸籠... 已上傳 ${Math.round(ratio * 100)}%`
+      : '正在努力加熱中... ♨️';
+  });
+  return { url: data.download_url, filename: data.filename, bytes: data.output_bytes, local: false };
+};
+
+const executeTool = async () => {
+  if (files.value.length === 0) return;
+
+  if (currentToolId.value === 'split_pdf' && splitParams.value.mode === 'ranges' && selectedPages.value.size === 0) {
+    showToast('請至少勾選一頁或輸入拆分範圍！');
+    return;
+  }
+  if (currentToolId.value === 'organize_pdf' && organizePages.value.length === 0) {
+    showToast('請至少保留 1 頁 PDF！');
+    return;
+  }
+  if (currentToolId.value === 'security_pdf' && !securityParams.value.password.trim()) {
+    showToast('請輸入 PDF 密碼！');
+    return;
+  }
+
+  isProcessing.value = true;
+  progress.value = 0;
   try {
-    const data = await postConversion(formData, (ratio) => {
-      // 上傳佔進度條前 80%，剩下的留給伺服器轉檔
-      progress.value = Math.round(ratio * 80);
-      progressText.value = ratio < 1
-        ? `正在把饅頭放進蒸籠... 已上傳 ${Math.round(ratio * 100)}%`
-        : '正在努力加熱中... ♨️';
-    });
+    const result = await runOnDevice() ?? await runOnServer();
     progress.value = 100;
-    downloadUrl.value = data.download_url;
-    downloadFilename.value = data.filename;
-    resultStats.value = {
-      originalBytes: data.original_bytes || totalBytes.value,
-      outputBytes: data.output_bytes || 0
-    };
+    setDownload(result.url, result.filename);
+    processedLocally.value = result.local;
+    resultStats.value = { originalBytes: totalBytes.value, outputBytes: result.bytes };
     currentStep.value = 'success';
   } catch (err) {
     showToast(`執行失敗：${err.message}`);

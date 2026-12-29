@@ -7,6 +7,7 @@
 - 🖼️ **PDF ↔ JPG/PNG**：採用 PyMuPDF 核心高速光柵化，自動垃圾回收防記憶體洩漏。
 - 📝 **PDF 轉 Word**：整合 pdf2docx 高精確度文件結構解析。
 - 📄 **Word 轉 PDF**：跨平台使用 LibreOffice Headless 轉換，免 Windows COM 依賴。
+- ⚡ **本機處理**：合併、拆分、旋轉刪頁、JPG 轉 PDF 直接在瀏覽器完成，檔案不必上傳；含表單的 PDF 等特殊檔案，以及 LINE / FB / IG 內建瀏覽器，會自動改由伺服器處理。
 - 📦 **自動打包**：多檔案轉換完成後自動封裝為 .zip 供單鍵下載。
 - ⏳ **生命週期防禦**：背景定時自動銷毀 30 分鐘前過期暫存檔案。
 
@@ -28,6 +29,7 @@ pytest
 
 # 前端（http://127.0.0.1:5173，/api 會轉給後端）
 cd frontend && npm install && npm run dev
+npm test   # 瀏覽器端 PDF 處理的測試
 ```
 
 正式環境由後端直接提供 `backend/static` 內的前端檔案。修改前端後，執行 `npm run build`，再用 `frontend/dist` 的內容整個取代 `backend/static`。
