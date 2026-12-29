@@ -1,8 +1,13 @@
 import os
 import shutil
+import signal
 import subprocess
 import gc
 from pdf2docx import Converter
+
+from app.errors import ConversionError
+
+LIBREOFFICE_TIMEOUT_SECONDS = 120
 
 def pdf_to_word_converter(pdf_path: str, output_docx: str) -> bool:
     """PDF 轉 Word 文件 (.docx)"""
@@ -39,9 +44,21 @@ def word_to_pdf_libreoffice(word_path: str, output_folder: str) -> str:
         if os.path.exists(win_lo):
             cmd[0] = win_lo
 
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"LibreOffice 轉換失敗: {res.stderr}")
+    # start_new_session 讓 soffice 的子行程同屬一組，逾時才能整組結束
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+    try:
+        _, stderr = proc.communicate(timeout=LIBREOFFICE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        if os.name == 'nt':
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise ConversionError("Word 轉 PDF 逾時，文件可能過大或內容過於複雜")
+    if proc.returncode != 0:
+        raise RuntimeError(f"LibreOffice 轉換失敗: {stderr}")
 
     base_name = os.path.splitext(os.path.basename(word_path))[0]
     expected_pdf = os.path.join(output_folder, f"{base_name}.pdf")

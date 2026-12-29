@@ -1,12 +1,17 @@
-import os
+import asyncio
+import contextlib
 import io
 import json
-import uuid
+import logging
+import os
+import re
 import shutil
+import uuid
 import zipfile
 from typing import List, Optional
+from urllib.parse import quote
 
-import fitz  # PyMuPDF
+import pymupdf as fitz
 from PIL import Image, ImageOps
 try:
     import pillow_heif
@@ -15,33 +20,77 @@ try:
 except ImportError:
     HEIF_SUPPORTED = False
 
-from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException
-from fastapi.responses import FileResponse
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.utils.security import sanitize_filename, clean_expired_tasks
+from app.errors import ConversionError
+from app.utils.security import sanitize_filename, unique_filename, clean_expired_tasks
 from app.services.pdf_engine import (
-    get_pdf_page_count, merge_pdfs, split_pdf, safe_pdf_to_jpg, safe_jpg_to_pdf
+    ensure_readable_pdf, finish_page, get_pdf_page_count, merge_pdfs, split_pdf, safe_pdf_to_jpg, safe_jpg_to_pdf
 )
 from app.services.office_engine import pdf_to_word_converter, word_to_pdf_libreoffice
 
-app = FastAPI(title="DocuMorph API", version="2.4")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+logger = logging.getLogger("uvicorn.error")
 
 BASE_UPLOAD_DIR = os.path.abspath("tasks")
 os.makedirs(BASE_UPLOAD_DIR, exist_ok=True)
 
+# 單次上傳總量上限，避免小型主機記憶體不足而整站重啟 (前端 App.vue 有同樣的數值)
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+
 # 照片批次處理安全上限 (保護 Render 記憶體與避免逾時)
 MAX_IMAGE_BATCH_COUNT = 20
 MAX_IMAGE_BATCH_BYTES = 50 * 1024 * 1024  # 50 MB
+
+CLEANUP_INTERVAL_SECONDS = 300
+
+ZIP_NAME = "轉換成果打包.zip"
+PDF_INPUT_MODES = {
+    "merge_pdf", "split_pdf", "organize_pdf", "compress_pdf", "pdf_to_jpg", "pdf_to_word",
+}
+
+# 轉檔在背景執行緒進行，網站才不會卡住；但 PyMuPDF 不支援多執行緒，必須一次只跑一件
+_job_lock = asyncio.Lock()
+
+
+async def _run_job(func, *args):
+    async with _job_lock:
+        return await run_in_threadpool(func, *args)
+
+
+async def _cleanup_loop():
+    while True:
+        try:
+            await run_in_threadpool(clean_expired_tasks, BASE_UPLOAD_DIR)
+        except Exception:
+            logger.exception("清理過期暫存檔失敗")
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI):
+    cleaner = asyncio.create_task(_cleanup_loop())
+    yield
+    cleaner.cancel()
+
+
+app = FastAPI(title="DocuMorph API", version="2.5", lifespan=lifespan)
+
+
+def _too_large_detail() -> str:
+    return f"檔案總大小超過 {MAX_UPLOAD_MB} MB 上限，請分批處理或先壓縮"
+
+
+@app.middleware("http")
+async def reject_oversized_uploads(request: Request, call_next):
+    """在接收內容之前就先擋下過大的上傳"""
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_UPLOAD_BYTES + 1024 * 1024:  # 1 MB 給表單欄位
+        return JSONResponse(status_code=413, content={"detail": _too_large_detail()})
+    return await call_next(request)
 
 
 # ======================== 極限畫質壓縮與轉檔核心函式 ========================
@@ -74,6 +123,7 @@ def _render_and_compress_pdf(src_doc, output_path: str, dpi: int, quality: int, 
             rect = page.rect
             new_page = new_doc.new_page(width=rect.width, height=rect.height)
             new_page.insert_image(rect, stream=img_bytes)
+            finish_page()
 
         new_doc.save(
             output_path,
@@ -96,7 +146,7 @@ def compress_pdf_extreme(
     manual_quality: int = 20,
     keep_color: bool = True,
 ):
-    """依預設策略或自訂參數執行 PDF 極限壓縮"""
+    """依預設策略或自訂參數執行 PDF 極限壓縮；結果保證不會比原檔大"""
     orig_bytes = os.path.getsize(input_path)
     target_bytes = max(0.1, float(target_mb)) * 1024 * 1024
 
@@ -133,6 +183,12 @@ def compress_pdf_extreme(
             out_bytes = os.path.getsize(output_path)
             if out_bytes <= target_bytes and out_bytes < orig_bytes:
                 break
+
+        if os.path.getsize(output_path) >= orig_bytes:
+            # 以文字為主的 PDF 轉成圖片反而更大，改用無損瘦身，仍沒變小就保留原檔
+            src_doc.save(output_path, garbage=4, deflate=True, use_objstms=1)
+            if os.path.getsize(output_path) >= orig_bytes:
+                shutil.copyfile(input_path, output_path)
     finally:
         src_doc.close()
 
@@ -349,23 +405,32 @@ def images_to_a4_pdf(
 @app.post("/api/info/pdf")
 async def inspect_pdf(file: UploadFile = File(...)):
     """輕量端點：快速讀取上傳 PDF 的總頁數"""
-    task_id = uuid.uuid4().hex
-    temp_dir = os.path.join(BASE_UPLOAD_DIR, task_id)
-    os.makedirs(temp_dir, exist_ok=True)
-    temp_file = os.path.join(temp_dir, sanitize_filename(file.filename))
-
+    task_dir = os.path.join(BASE_UPLOAD_DIR, uuid.uuid4().hex)
     try:
-        with open(temp_file, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        info = get_pdf_page_count(temp_file)
-        return info
+        saved_files, _ = await run_in_threadpool(_save_uploads, [file], task_dir, MAX_UPLOAD_BYTES)
+        return await _run_job(get_pdf_page_count, saved_files[0])
     finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        shutil.rmtree(task_dir, ignore_errors=True)
+
+
+def _save_uploads(files: List[UploadFile], input_dir: str, max_bytes: int):
+    """把上傳內容寫入暫存目錄，回傳 (檔案路徑清單, 總位元組數)"""
+    os.makedirs(input_dir, exist_ok=True)
+    saved_files, used_stems, total_bytes = [], set(), 0
+    for f in files:
+        name = unique_filename(sanitize_filename(f.filename or ""), used_stems)
+        dest_path = os.path.join(input_dir, name)
+        with open(dest_path, "wb") as buf:
+            shutil.copyfileobj(f.file, buf)
+        total_bytes += os.path.getsize(dest_path)
+        if total_bytes > max_bytes:
+            raise HTTPException(status_code=413, detail=_too_large_detail())
+        saved_files.append(dest_path)
+    return saved_files, total_bytes
 
 
 @app.post("/api/convert")
 async def execute_conversion(
-    background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
     mode: str = Form(...),
     split_mode: Optional[str] = Form("all_single"),
@@ -389,8 +454,6 @@ async def execute_conversion(
     a4_orientation: Optional[str] = Form("portrait"),
 ):
     """核心轉檔與壓縮端點"""
-    background_tasks.add_task(clean_expired_tasks, BASE_UPLOAD_DIR)
-
     is_image_batch = mode in ("compress_images", "heic_to_jpg", "images_to_a4_pdf")
     if is_image_batch and len(files) > MAX_IMAGE_BATCH_COUNT:
         raise HTTPException(
@@ -402,68 +465,49 @@ async def execute_conversion(
     task_dir = os.path.join(BASE_UPLOAD_DIR, task_id)
     input_dir = os.path.join(task_dir, "input")
     output_dir = os.path.join(task_dir, "output")
-    os.makedirs(input_dir, exist_ok=True)
-    os.makedirs(output_dir, exist_ok=True)
 
-    saved_files = []
-    total_bytes = 0
-    for f in files:
-        safe_name = sanitize_filename(f.filename)
-        dest_path = os.path.join(input_dir, safe_name)
-        with open(dest_path, "wb") as buf:
-            shutil.copyfileobj(f.file, buf)
-        total_bytes += os.path.getsize(dest_path)
-        if is_image_batch and total_bytes > MAX_IMAGE_BATCH_BYTES:
-            shutil.rmtree(task_dir, ignore_errors=True)
-            raise HTTPException(
-                status_code=400,
-                detail="單次上傳照片總大小不可超過 50 MB，請分批處理",
-            )
-        saved_files.append(dest_path)
+    def convert(saved_files: List[str]) -> List[str]:
+        """在背景執行緒中執行實際轉檔，回傳產出檔案清單"""
+        output_files = []
 
-    output_files = []
+        def output_for(source: str, suffix: str) -> str:
+            stem = os.path.splitext(os.path.basename(source))[0]
+            return os.path.join(output_dir, f"{stem}{suffix}")
 
-    try:
+        if mode in PDF_INPUT_MODES:
+            for f in saved_files:
+                ensure_readable_pdf(f)
+
         if mode == "merge_pdf":
             out_pdf = os.path.join(output_dir, "合併完成文件.pdf")
-            cnt = merge_pdfs(saved_files, out_pdf)
-            if cnt == 0:
-                raise HTTPException(status_code=400, detail="沒有檔案被成功合併")
+            merge_pdfs(saved_files, out_pdf)
             output_files.append(out_pdf)
 
         elif mode == "split_pdf":
-            out_list = split_pdf(
+            output_files.extend(split_pdf(
                 saved_files[0], output_dir, mode=split_mode, ranges_str=ranges_str, chunk_size=chunk_size
-            )
-            output_files.extend(out_list)
+            ))
 
         elif mode == "organize_pdf":
-            base = os.path.splitext(os.path.basename(saved_files[0]))[0]
-            out_pdf = os.path.join(output_dir, f"{base}_整理完成.pdf")
+            out_pdf = output_for(saved_files[0], "_整理完成.pdf")
             organize_pdf_pages(saved_files[0], out_pdf, page_ops)
             output_files.append(out_pdf)
 
         elif mode == "security_pdf":
-            base = os.path.splitext(os.path.basename(saved_files[0]))[0]
             suffix = "已加密" if security_action == "encrypt" else "已解鎖"
-            out_pdf = os.path.join(output_dir, f"{base}_{suffix}.pdf")
-            protect_or_unlock_pdf(saved_files[0], out_pdf, security_action, pdf_password)
-            output_files.append(out_pdf)
+            for f in saved_files:
+                out_pdf = output_for(f, f"_{suffix}.pdf")
+                protect_or_unlock_pdf(f, out_pdf, security_action, pdf_password)
+                output_files.append(out_pdf)
 
         elif mode == "images_to_a4_pdf":
             out_pdf = os.path.join(output_dir, "照片排版A4報告.pdf")
-            images_to_a4_pdf(
-                saved_files,
-                out_pdf,
-                layout=a4_layout,
-                orientation=a4_orientation,
-            )
+            images_to_a4_pdf(saved_files, out_pdf, layout=a4_layout, orientation=a4_orientation)
             output_files.append(out_pdf)
 
         elif mode == "compress_pdf":
             for f in saved_files:
-                base = os.path.splitext(os.path.basename(f))[0]
-                out_pdf = os.path.join(output_dir, f"{base}_min.pdf")
+                out_pdf = output_for(f, "_min.pdf")
                 compress_pdf_extreme(
                     f,
                     out_pdf,
@@ -477,72 +521,76 @@ async def execute_conversion(
 
         elif mode == "compress_images":
             for f in saved_files:
-                out_img = compress_single_image(
-                    f,
-                    output_dir,
-                    max_dimension=max_dimension,
-                    quality=quality,
-                    out_format=out_format,
-                )
-                output_files.append(out_img)
+                output_files.append(compress_single_image(
+                    f, output_dir, max_dimension=max_dimension, quality=quality, out_format=out_format
+                ))
 
         elif mode == "heic_to_jpg":
             for f in saved_files:
-                out_jpg = convert_heic_to_jpg(f, output_dir, quality=heic_quality)
-                output_files.append(out_jpg)
+                output_files.append(convert_heic_to_jpg(f, output_dir, quality=heic_quality))
 
         elif mode == "pdf_to_jpg":
             for f in saved_files:
-                imgs = safe_pdf_to_jpg(f, output_dir)
-                output_files.extend(imgs)
+                output_files.extend(safe_pdf_to_jpg(f, output_dir))
 
         elif mode == "jpg_to_pdf":
             out_pdf = os.path.join(output_dir, "圖片合併.pdf")
-            if safe_jpg_to_pdf(saved_files, out_pdf):
-                output_files.append(out_pdf)
-            else:
-                raise HTTPException(status_code=400, detail="圖片轉 PDF 失敗")
+            if not safe_jpg_to_pdf(saved_files, out_pdf):
+                raise ConversionError("圖片轉 PDF 失敗")
+            output_files.append(out_pdf)
 
         elif mode == "pdf_to_word":
             for f in saved_files:
-                base = os.path.splitext(os.path.basename(f))[0]
-                out_docx = os.path.join(output_dir, f"{base}.docx")
+                out_docx = output_for(f, ".docx")
                 pdf_to_word_converter(f, out_docx)
                 output_files.append(out_docx)
 
         elif mode == "word_to_pdf":
             for f in saved_files:
-                out_pdf = word_to_pdf_libreoffice(f, output_dir)
-                output_files.append(out_pdf)
+                output_files.append(word_to_pdf_libreoffice(f, output_dir))
 
         else:
-            raise HTTPException(status_code=400, detail=f"不支援的轉檔模式: {mode}")
+            raise ConversionError(f"不支援的轉檔模式: {mode}")
 
+        return output_files
+
+    def convert_and_package(saved_files: List[str]) -> str:
+        output_files = convert(saved_files)
+        if len(output_files) == 1:
+            return output_files[0]
+        zip_path = os.path.join(task_dir, ZIP_NAME)
+        # JPG / PDF / DOCX 本身已壓縮過，再壓一次只會變慢
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:
+            for f in output_files:
+                z.write(f, arcname=os.path.basename(f))
+        return zip_path
+
+    try:
+        max_bytes = MAX_IMAGE_BATCH_BYTES if is_image_batch else MAX_UPLOAD_BYTES
+        saved_files, total_bytes = await run_in_threadpool(_save_uploads, files, input_dir, max_bytes)
+        os.makedirs(output_dir, exist_ok=True)
+        final_path = await _run_job(convert_and_package, saved_files)
+        output_bytes = os.path.getsize(final_path)
+    except ConversionError as e:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         shutil.rmtree(task_dir, ignore_errors=True)
         raise
-    except Exception as e:
+    except Exception:
         shutil.rmtree(task_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("轉檔失敗 mode=%s", mode)
+        raise HTTPException(status_code=500, detail="轉檔失敗，檔案可能已損毀或格式不支援")
 
-    if len(output_files) == 1:
-        download_name = os.path.basename(output_files[0])
-        final_path = output_files[0]
-    else:
-        zip_path = os.path.join(task_dir, "轉換成果打包.zip")
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in output_files:
-                z.write(f, arcname=os.path.basename(f))
-        download_name = "轉換成果打包.zip"
-        final_path = zip_path
+    # 原始上傳檔已用不到，立即刪除
+    shutil.rmtree(input_dir, ignore_errors=True)
 
-    output_bytes = os.path.getsize(final_path) if os.path.exists(final_path) else 0
-
+    download_name = os.path.basename(final_path)
     return {
         "status": "success",
         "task_id": task_id,
         "filename": download_name,
-        "download_url": f"/api/download/{task_id}?filename={download_name}",
+        "download_url": f"/api/download/{task_id}?filename={quote(download_name, safe='')}",
         "original_bytes": total_bytes,
         "output_bytes": output_bytes,
     }
@@ -551,29 +599,44 @@ async def execute_conversion(
 @app.get("/api/download/{task_id}")
 async def download_task_file(task_id: str, filename: str):
     """下載產出的檔案"""
-    target_dir = os.path.join(BASE_UPLOAD_DIR, task_id)
-    if not os.path.exists(target_dir):
-        raise HTTPException(status_code=404, detail="任務不存在或已過期")
-
-    for root, _, files in os.walk(target_dir):
-        if filename in files:
-            return FileResponse(
-                os.path.join(root, filename),
-                filename=filename,
-                media_type="application/octet-stream",
-            )
-    raise HTTPException(status_code=404, detail="找不到指定下載檔案")
+    # 只接受系統產生的隨機代碼與純檔名，避免用 "." ".." 之類的值讀到其他人的檔案
+    if re.fullmatch(r"[0-9a-f]{32}", task_id) and os.path.basename(filename) == filename and "\0" not in filename:
+        task_dir = os.path.join(BASE_UPLOAD_DIR, task_id)
+        for folder in (os.path.join(task_dir, "output"), task_dir):
+            path = os.path.join(folder, filename)
+            if os.path.isfile(path):
+                return FileResponse(path, filename=filename, media_type="application/octet-stream")
+    raise HTTPException(status_code=404, detail="檔案不存在或已過期，請重新轉換一次")
 
 
-_s = os.path.join(os.path.dirname(__file__), "../static")
-if os.path.exists(_s):
-    app.mount("/assets", StaticFiles(directory=os.path.join(_s, "assets")), name="assets")
+STATIC_DIR = os.path.realpath(os.path.join(os.path.dirname(__file__), "../static"))
 
-    @app.get("/")
-    async def _r():
-        return FileResponse(os.path.join(_s, "index.html"))
 
-    @app.get("/{p:path}")
-    async def _spa(p: str):
-        f = os.path.join(_s, p)
-        return FileResponse(f if os.path.isfile(f) else os.path.join(_s, "index.html"))
+class HashedAssets(StaticFiles):
+    """檔名含內容雜湊，內容一變檔名就變，可以讓瀏覽器永久快取"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+def _static_file(path: str) -> Optional[str]:
+    """回傳 static 目錄內的檔案路徑；不存在或超出目錄範圍則回傳 None"""
+    if "\0" in path:
+        return None
+    full_path = os.path.realpath(os.path.join(STATIC_DIR, path))
+    if full_path.startswith(STATIC_DIR + os.sep) and os.path.isfile(full_path):
+        return full_path
+    return None
+
+
+if os.path.exists(STATIC_DIR):
+    app.mount("/assets", HashedAssets(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+
+    @app.get("/{path:path}")
+    async def serve_frontend(path: str):
+        return FileResponse(
+            _static_file(path) or os.path.join(STATIC_DIR, "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )

@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# 使用者上傳與轉檔暫存
+tasks/
+
+# Node
+node_modules/
+
+.env
+.DS_Store

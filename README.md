@@ -13,3 +13,21 @@
 ## 目錄架構
 - `backend/`: FastAPI 後端程式碼、Dockerfile、轉檔服務引擎
 - `frontend/`: Vue 3 + Vite + Tailwind CSS 前端專案
+
+## 使用限制
+- 單次上傳總量上限 100 MB，可用環境變數 `MAX_UPLOAD_MB` 調整（同時要改 `frontend/src/App.vue` 的 `MAX_UPLOAD_BYTES`）。
+- 照片類工具單次最多 20 張 / 50 MB。
+- PyMuPDF 不支援多執行緒，轉檔會排隊一件一件處理，期間網站仍可正常瀏覽。
+
+## 開發
+```bash
+# 後端（http://127.0.0.1:8000）
+cd backend && pip install -r requirements-dev.txt
+uvicorn app.main:app --reload
+pytest
+
+# 前端（http://127.0.0.1:5173，/api 會轉給後端）
+cd frontend && npm install && npm run dev
+```
+
+正式環境由後端直接提供 `backend/static` 內的前端檔案。修改前端後，執行 `npm run build`，再用 `frontend/dist` 的內容整個取代 `backend/static`。

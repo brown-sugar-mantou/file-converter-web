@@ -1,8 +1,29 @@
 import os
 import gc
-import fitz  # PyMuPDF
-from PIL import Image
-from app.utils.security import sanitize_filename
+import time
+import pymupdf as fitz
+from app.errors import ConversionError
+
+def finish_page():
+    """
+    每渲染完一頁呼叫一次：清掉已解碼圖片的快取 (否則會累積到 256 MB)，
+    並短暫讓出執行權。PyMuPDF 運算時會占住 GIL，不讓的話其他人的網頁請求會排隊數秒
+    """
+    fitz.TOOLS.store_shrink(100)
+    time.sleep(0.02)
+
+def ensure_readable_pdf(pdf_path: str):
+    """轉檔前先確認 PDF 可以開啟，否則說明是哪一個檔案有問題"""
+    name = os.path.basename(pdf_path)
+    try:
+        with fitz.open(pdf_path) as doc:
+            needs_password, page_count = doc.needs_pass, 0 if doc.needs_pass else len(doc)
+    except Exception:
+        raise ConversionError(f"「{name}」無法讀取，檔案可能已損毀或不是 PDF")
+    if needs_password:
+        raise ConversionError(f"「{name}」有密碼保護，請先用「PDF 加密 / 解鎖」解除密碼")
+    if page_count == 0:
+        raise ConversionError(f"「{name}」沒有任何頁面")
 
 def get_pdf_page_count(pdf_path: str) -> dict:
     """取得 PDF 總頁數及是否加密"""
@@ -37,8 +58,7 @@ def parse_page_ranges(range_str: str, max_pages: int) -> list:
 def safe_pdf_to_jpg(pdf_path: str, output_folder: str, dpi: int = 150) -> list:
     """PDF 轉高清 JPG 圖片"""
     os.makedirs(output_folder, exist_ok=True)
-    pdf_name = os.path.splitext(os.path.basename(pdf_path))[0]
-    safe_name = sanitize_filename(pdf_name)
+    safe_name = os.path.splitext(os.path.basename(pdf_path))[0]
     generated_files = []
 
     try:
@@ -58,8 +78,7 @@ def safe_pdf_to_jpg(pdf_path: str, output_folder: str, dpi: int = 150) -> list:
                 del pix
                 generated_files.append(jpg_path)
 
-                if hasattr(fitz, 'TOOLS') and hasattr(fitz.TOOLS, 'store_shrink'):
-                    fitz.TOOLS.store_shrink(100)
+                finish_page()
                 if (page_num + 1) % 10 == 0:
                     gc.collect()
     finally:
@@ -110,7 +129,7 @@ def merge_pdfs(pdf_paths: list, output_pdf: str) -> int:
 def split_pdf(pdf_path: str, output_folder: str, mode: str, ranges_str: str = "", chunk_size: int = 1) -> list:
     """PDF 多模式拆分：單頁、自訂區間、定額分卷"""
     os.makedirs(output_folder, exist_ok=True)
-    safe_name = sanitize_filename(os.path.splitext(os.path.basename(pdf_path))[0])
+    safe_name = os.path.splitext(os.path.basename(pdf_path))[0]
     generated_files = []
 
     with fitz.open(pdf_path) as doc:
@@ -131,7 +150,7 @@ def split_pdf(pdf_path: str, output_folder: str, mode: str, ranges_str: str = ""
         elif mode == "ranges":
             selected_pages = parse_page_ranges(ranges_str, total_pages)
             if not selected_pages:
-                raise ValueError("指定的頁碼範圍無效")
+                raise ConversionError("指定的頁碼範圍無效")
             split_doc = fitz.open()
             for p in selected_pages:
                 split_doc.insert_pdf(doc, from_page=p, to_page=p)
@@ -141,6 +160,8 @@ def split_pdf(pdf_path: str, output_folder: str, mode: str, ranges_str: str = ""
             generated_files.append(out_path)
 
         elif mode == "fixed_count":
+            if chunk_size < 1:
+                raise ConversionError("每份頁數至少要 1 頁")
             part_idx = 1
             for start_p in range(0, total_pages, chunk_size):
                 end_p = min(start_p + chunk_size - 1, total_pages - 1)

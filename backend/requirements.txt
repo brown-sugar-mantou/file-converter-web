@@ -1,9 +1,7 @@
-fastapi
-uvicorn
-python-multipart
-pymupdf
-docx2pdf
-pdf2docx
-aiofiles
-Pillow
-pillow-heif
+fastapi==0.170.1
+uvicorn==0.58.0
+python-multipart==0.0.37
+pymupdf==2.3
+pdf2docx==0.5.13
+Pillow==13.0.0
+pillow-heif==1.9.0
