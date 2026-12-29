@@ -673,6 +673,15 @@
                 />
                 <span>保留原始彩色（取消則轉為柔和灰階，體積更小）</span>
               </label>
+
+              <label class="flex items-start space-x-2.5 cursor-pointer text-xs font-bold text-gray-600">
+                <input 
+                  type="checkbox" 
+                  v-model="compressPdfParams.keepText"
+                  class="mt-0.5 w-4 h-4 text-[#FF6B6B] rounded border-[#2C3E50]"
+                />
+                <span>保留可選取的文字與連結，只壓縮圖片（取消則整頁變成圖片，無法再選字或搜尋）</span>
+              </label>
             </div>
 
             <!-- 6. 照片批次極限壓縮設定選項 -->
@@ -810,6 +819,17 @@
             <div v-else-if="currentToolId === 'compress_pdf'" class="pt-2 border-t-[2px] border-dashed border-[#E5D9B6] text-gray-500">
               這份檔案已經很精簡，再壓會變大，所以保留原本的品質 👍
             </div>
+
+            <div v-if="resultStats.targetMissed" class="pt-2 border-t-[2px] border-dashed border-[#E5D9B6] text-[#C0392B] space-y-2">
+              <p>已經壓到最小，仍超過目標 {{ compressPdfParams.targetMb }} MB。</p>
+              <button
+                v-if="resultStats.keptText"
+                @click="retryAsPictures"
+                class="w-full py-2 px-2 rounded-xl text-xs font-black bg-white text-[#2C3E50] border-[2px] border-[#2C3E50] cursor-pointer hover:bg-[#FECA57] transition-colors"
+              >
+                改成整頁圖片再壓一次（文字將無法選取）
+              </button>
+            </div>
           </div>
 
           <a :href="downloadUrl" :download="downloadFilename" class="cartoon-btn block w-full py-4 rounded-2xl bg-[#FECA57] text-[#2C3E50] border-[3px] border-[#2C3E50] shadow-[4px_4px_0px_#2C3E50] font-black text-lg transition-all cursor-pointer">
@@ -938,7 +958,7 @@ const progressText = ref('');
 const downloadUrl = ref('');
 const downloadFilename = ref('');
 const processedLocally = ref(false);
-const resultStats = ref({ originalBytes: 0, outputBytes: 0 });
+const resultStats = ref({ originalBytes: 0, outputBytes: 0, targetMissed: false, keptText: true });
 
 // ================= 拖曳排序狀態 =================
 const dragStartIndex = ref(null);
@@ -1031,7 +1051,8 @@ const compressPdfParams = ref({
   targetMb: 4.5,
   dpi: 75,
   quality: 20,
-  keepColor: true
+  keepColor: true,
+  keepText: true
 });
 
 const compressImgParams = ref({
@@ -1423,7 +1444,7 @@ const tools = [
     id: 'compress_pdf',
     category: 'optimize',
     title: 'PDF 極限壓縮',
-    desc: '保留原檔外觀與印章細節，自動逼近目標 MB 或手動壓到最小。',
+    desc: '文字維持清晰、可選取，自動逼近目標 MB 或手動壓到最小。',
     badges: ['PDF'],
     iconBg: 'bg-[#48DBFB]',
     iconSvg: makeIcon('M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z'),
@@ -1703,6 +1724,7 @@ const runOnServer = async () => {
     formData.append('dpi', compressPdfParams.value.dpi);
     formData.append('quality', compressPdfParams.value.quality);
     formData.append('keep_color', compressPdfParams.value.keepColor);
+    formData.append('keep_text', compressPdfParams.value.keepText);
   } else if (currentToolId.value === 'compress_images') {
     formData.append('max_dimension', compressImgParams.value.maxDimension);
     formData.append('quality', compressImgParams.value.quality);
@@ -1718,7 +1740,22 @@ const runOnServer = async () => {
       ? `正在把饅頭放進蒸籠... 已上傳 ${Math.round(ratio * 100)}%`
       : '正在努力加熱中... ♨️';
   });
-  return { url: data.download_url, filename: data.filename, bytes: data.output_bytes, local: false };
+  return {
+    url: data.download_url,
+    filename: data.filename,
+    bytes: data.output_bytes,
+    targetMissed: data.target_missed,
+    local: false
+  };
+};
+
+/** 保留文字時達不到目標大小，改用整頁圖片的方式重壓同一批檔案 */
+const retryAsPictures = async () => {
+  compressPdfParams.value.keepText = false;
+  currentStep.value = 'workspace';
+  await executeTool();
+  // 只影響這一次，下一批檔案仍預設保留文字
+  compressPdfParams.value.keepText = true;
 };
 
 const executeTool = async () => {
@@ -1744,7 +1781,12 @@ const executeTool = async () => {
     progress.value = 100;
     setDownload(result.url, result.filename);
     processedLocally.value = result.local;
-    resultStats.value = { originalBytes: totalBytes.value, outputBytes: result.bytes };
+    resultStats.value = {
+      originalBytes: totalBytes.value,
+      outputBytes: result.bytes,
+      targetMissed: result.targetMissed ?? false,
+      keptText: compressPdfParams.value.keepText
+    };
     currentStep.value = 'success';
   } catch (err) {
     showToast(`執行失敗：${err.message}`);

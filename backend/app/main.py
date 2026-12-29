@@ -28,8 +28,9 @@ from fastapi.staticfiles import StaticFiles
 from app.errors import ConversionError
 from app.utils.security import sanitize_filename, unique_filename, clean_expired_tasks
 from app.services.pdf_engine import (
-    ensure_readable_pdf, finish_page, get_pdf_page_count, merge_pdfs, split_pdf, safe_pdf_to_jpg, safe_jpg_to_pdf
+    ensure_readable_pdf, get_pdf_page_count, merge_pdfs, split_pdf, safe_pdf_to_jpg, safe_jpg_to_pdf
 )
+from app.services.pdf_compress import compress_pdf
 from app.services.office_engine import pdf_to_word_converter, word_to_pdf_libreoffice
 
 logger = logging.getLogger("uvicorn.error")
@@ -93,106 +94,7 @@ async def reject_oversized_uploads(request: Request, call_next):
     return await call_next(request)
 
 
-# ======================== 極限畫質壓縮與轉檔核心函式 ========================
-def _render_and_compress_pdf(src_doc, output_path: str, dpi: int, quality: int, keep_color: bool):
-    """使用 PyMuPDF 渲染頁面並交由 Pillow 進行 4:2:0 JPEG 極限壓縮"""
-    new_doc = fitz.open()
-    zoom = dpi / 72.0
-    mat = fitz.Matrix(zoom, zoom)
-    colorspace = fitz.csRGB if keep_color else fitz.csGRAY
-    mode_str = "RGB" if keep_color else "L"
-
-    try:
-        for page in src_doc:
-            pix = page.get_pixmap(matrix=mat, colorspace=colorspace, alpha=False)
-            img = Image.frombytes(mode_str, [pix.width, pix.height], pix.samples)
-            pix = None  # 立即釋放記憶體，避免雲端環境 OOM
-
-            buf = io.BytesIO()
-            img.save(
-                buf,
-                format="JPEG",
-                quality=quality,
-                optimize=True,
-                progressive=True,
-                subsampling=2,
-            )
-            img.close()
-            img_bytes = buf.getvalue()
-
-            rect = page.rect
-            new_page = new_doc.new_page(width=rect.width, height=rect.height)
-            new_page.insert_image(rect, stream=img_bytes)
-            finish_page()
-
-        new_doc.save(
-            output_path,
-            garbage=4,
-            deflate=True,
-            deflate_images=True,
-            deflate_fonts=True,
-            clean=True,
-        )
-    finally:
-        new_doc.close()
-
-
-def compress_pdf_extreme(
-    input_path: str,
-    output_path: str,
-    preset: str = "auto",
-    target_mb: float = 4.5,
-    manual_dpi: int = 75,
-    manual_quality: int = 20,
-    keep_color: bool = True,
-):
-    """依預設策略或自訂參數執行 PDF 極限壓縮；結果保證不會比原檔大"""
-    orig_bytes = os.path.getsize(input_path)
-    target_bytes = max(0.1, float(target_mb)) * 1024 * 1024
-
-    preset_map = {
-        "extreme": [{"dpi": 60, "quality": 12}],
-        "strong": [{"dpi": 75, "quality": 20}],
-        "medium": [{"dpi": 95, "quality": 30}],
-        "custom": [{
-            "dpi": max(40, min(200, int(manual_dpi))),
-            "quality": max(5, min(95, int(manual_quality))),
-        }],
-    }
-
-    if preset in preset_map:
-        profiles = preset_map[preset]
-    else:
-        profiles = [
-            {"dpi": 95, "quality": 30},
-            {"dpi": 80, "quality": 20},
-            {"dpi": 68, "quality": 15},
-            {"dpi": 55, "quality": 10},
-        ]
-
-    src_doc = fitz.open(input_path)
-    try:
-        for prof in profiles:
-            _render_and_compress_pdf(
-                src_doc,
-                output_path=output_path,
-                dpi=prof["dpi"],
-                quality=prof["quality"],
-                keep_color=keep_color,
-            )
-            out_bytes = os.path.getsize(output_path)
-            if out_bytes <= target_bytes and out_bytes < orig_bytes:
-                break
-
-        if os.path.getsize(output_path) >= orig_bytes:
-            # 以文字為主的 PDF 轉成圖片反而更大，改用無損瘦身，仍沒變小就保留原檔
-            src_doc.save(output_path, garbage=4, deflate=True, use_objstms=1)
-            if os.path.getsize(output_path) >= orig_bytes:
-                shutil.copyfile(input_path, output_path)
-    finally:
-        src_doc.close()
-
-
+# ======================== 照片與 PDF 轉檔核心函式 ========================
 def _prepare_rgb_image(img: Image.Image) -> Image.Image:
     """修正手機 EXIF 旋轉方向並統一轉為 RGB 模式"""
     img = ImageOps.exif_transpose(img)
@@ -442,6 +344,7 @@ async def execute_conversion(
     dpi: Optional[int] = Form(75),
     quality: Optional[int] = Form(20),
     keep_color: Optional[bool] = Form(True),
+    keep_text: Optional[bool] = Form(True),
     # 照片批次壓縮 & HEIC 轉檔參數
     max_dimension: Optional[int] = Form(1024),
     out_format: Optional[str] = Form("JPEG"),
@@ -466,8 +369,11 @@ async def execute_conversion(
     input_dir = os.path.join(task_dir, "input")
     output_dir = os.path.join(task_dir, "output")
 
+    target_missed = False
+
     def convert(saved_files: List[str]) -> List[str]:
         """在背景執行緒中執行實際轉檔，回傳產出檔案清單"""
+        nonlocal target_missed
         output_files = []
 
         def output_for(source: str, suffix: str) -> str:
@@ -508,7 +414,7 @@ async def execute_conversion(
         elif mode == "compress_pdf":
             for f in saved_files:
                 out_pdf = output_for(f, "_min.pdf")
-                compress_pdf_extreme(
+                reached_target = compress_pdf(
                     f,
                     out_pdf,
                     preset=compress_preset,
@@ -516,7 +422,9 @@ async def execute_conversion(
                     manual_dpi=dpi,
                     manual_quality=quality,
                     keep_color=keep_color,
+                    keep_text=keep_text,
                 )
+                target_missed = target_missed or not reached_target
                 output_files.append(out_pdf)
 
         elif mode == "compress_images":
@@ -593,6 +501,7 @@ async def execute_conversion(
         "download_url": f"/api/download/{task_id}?filename={quote(download_name, safe='')}",
         "original_bytes": total_bytes,
         "output_bytes": output_bytes,
+        "target_missed": target_missed,
     }
 
 
